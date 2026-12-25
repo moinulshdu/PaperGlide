@@ -667,7 +667,7 @@ class LibrariesWindow(QDialog):
         self.look.setToolTip("Lists the libraries in PaperGlide's place on GitHub")
         row.addWidget(self.look)
         lay.addLayout(row)
-        lay.addWidget(QLabel("They tell Read Aloud how to say the terms of your field. When two libraries disagree, the higher one wins.", objectName="soft", wordWrap=True))
+        lay.addWidget(QLabel("They tell Read Aloud how to say the terms of your field. When two libraries disagree, a term that was checked wins, then the higher library.", objectName="soft", wordWrap=True))
         a = QScrollArea(widgetResizable=True)
         a.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         w = QWidget()
@@ -787,6 +787,8 @@ class LibrariesWindow(QDialog):
         m.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
         m.exec()
         if m.clickedButton() is a:
+            if lib and hasattr(self.parent(), "sync"):
+                self.parent().sync.removed(lib.name)
             self.shelf.remove(name)
             self._done()
 

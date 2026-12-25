@@ -481,6 +481,17 @@ class Engine(QObject):
         finally:
             tp.close()
 
+    def ident(self, docid):
+        """The number that a PDF keeps for life, also when it is saved again; b"" when it has none."""
+        import ctypes
+        f = self.handle(docid).pdf.raw
+        n = R.FPDF_GetFileIdentifier(f, 0, None, 0)
+        if not 1 < n < 500:
+            return b""
+        b = ctypes.create_string_buffer(n)
+        R.FPDF_GetFileIdentifier(f, 0, b, n)
+        return b.raw[:n - 1]
+
     def links(self, docid, i):
         """[(x0, y0, x1, y1, kind, target)]: kind 'page' -> (page, y), 'uri' -> address."""
         h = self.handle(docid)

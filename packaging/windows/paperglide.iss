@@ -1,7 +1,7 @@
 ; Inno Setup recipe: makes PaperGlide-<version>-Windows-Setup.exe from dist\PaperGlide
 ; Usage: ISCC /DAppVersion=1.0.0 packaging\windows\paperglide.iss
 #ifndef AppVersion
-  #define AppVersion "1.3.0"
+  #define AppVersion "1.4.0"
 #endif
 
 [Setup]

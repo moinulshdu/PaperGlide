@@ -45,9 +45,11 @@ class Settings(dict):
     def __init__(self):
         super().__init__(json.loads(json.dumps(DEFAULTS)))
         self.path = os.path.join(folder(), "settings.json")
+        self.fresh = True                                      # nothing could be read: a first start, or a damaged file
         try:
             with open(self.path, encoding="utf-8") as fh:
                 saved = json.load(fh)
+            self.fresh = not saved
             for k, v in saved.items():
                 if k in DEFAULTS and (isinstance(v, type(DEFAULTS[k])) or isinstance(DEFAULTS[k], (int, float)) and isinstance(v, (int, float))
                                       or k == "zoom"):

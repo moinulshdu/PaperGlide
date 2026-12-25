@@ -153,7 +153,7 @@ You can stop at any time and go on later with **Go on with the last check**.
 - It can also be saved as an Excel or CSV file, edited there, and brought back with the folder icon.
 - **Look for new ones** shows the libraries that are published in PaperGlide's place on GitHub.
 
-**Which one wins?** Your own words first, then what the paper itself says about its abbreviations, then the libraries from top to bottom.
+**Which one wins?** Your own words first, then what the paper itself says about its abbreviations, then the terms that you checked in a library, then the other terms from the top library to the bottom one.
 
 ## 19. Your own contents and bookmarks
 
@@ -180,6 +180,16 @@ Help › Check for Updates looks on GitHub for a newer version, shows what is ne
 
 **Going back:** Help › Go Back to an Earlier Version lists every published version. Choose one, and PaperGlide downloads it and starts again with it. Your PDFs, settings and words stay. Things that the earlier version does not know, such as word libraries, come back with the next update.
 
+## 24. Sync your devices
+
+Tools › Sync My Devices keeps your words, word libraries, reading places and voice choices the same on all your computers and phones. **Help › Sync Your Devices** shows the setup.
+
+- A change goes up a few seconds after you make it. Your other devices get it within a minute, or when you open PaperGlide there.
+- When you were further in a paper on another device, PaperGlide asks: **Continue there** or **Stay here**. It never jumps by itself. The paper must be on both devices; its file name does not matter.
+- Without the internet you work as usual. Everything goes up later.
+- The cloud icon at the top right shows that sync is on. A "!" in it means that something needs you: click it.
+- If the same word was changed on two devices, the newest change wins. All other changes are joined.
+
 # Quick Start
 
 - Drop a PDF into the window, or press Ctrl+O.
@@ -193,6 +203,59 @@ Help › Check for Updates looks on GitHub for a newer version, shows what is ne
 ## Make it the default
 
 Tools › Make PaperGlide the Default PDF Reader explains the one step your system asks for.
+
+# Sync Your Devices
+
+Your words, word libraries, reading places and voice choices travel through a hidden folder in your own Google Drive. It is free. You do not need the Google Drive app, and you share nothing with anybody.
+
+## What you do once (about ten minutes)
+
+Google wants to know which app asks for the folder. So you make a small Google project of your own. Use your private Google account; a university or work account can block this. Do it on a computer.
+
+1. Open console.cloud.google.com/projectcreate, sign in, type **PaperGlide** as the project name and click **Create**. Wait a moment and check that PaperGlide is chosen at the top of the page.
+2. Open console.cloud.google.com/apis/library/drive.googleapis.com and click **Enable**.
+3. Open console.cloud.google.com/auth/overview and click **Get started**. App name: PaperGlide. Support email: yours. Audience: **External**. Contact: your email. Agree, and click **Create**.
+4. Open console.cloud.google.com/auth/audience and click **Publish app**, then **Confirm**. It must say **In production**. Otherwise Google ends the connection every 7 days.
+5. Open console.cloud.google.com/auth/clients and click **Create client**. Application type: **TVs and Limited Input devices**. This is the type that works the same way on computers and phones. Click **Create**.
+6. Click **Download JSON** in the window that appears. Google shows it only this once. Keep the file private.
+
+Google sometimes changes the words on its buttons. The five places stay the same.
+
+## Connect the first computer
+
+1. In PaperGlide choose **Tools › Sync My Devices**.
+2. Click **Choose Google's file** and pick the file you downloaded.
+3. Click **Copy the code and open Google**. Paste the code, choose the same Google account and click **Allow**.
+4. Return to PaperGlide. It says **Up to date**.
+
+## Connect every other device
+
+1. On the connected computer click **Copy the setup code**, and send it to yourself, for example by email.
+2. On the other device open Sync. On a phone it is under **Settings › Sync my devices**. Paste the code.
+3. Allow it on Google's page with the **same Google account**.
+
+You do this once for each device.
+
+## What is stored
+
+- Terms and how they are said, your voice choices, and for each paper a page, a place on it and a few numbers that recognize the paper.
+- Never your PDFs, titles, sentences, highlights or passwords.
+- Everything together stays under a few megabytes. At most 1,000 papers are remembered.
+
+PaperGlide can see only this folder, not your other files in Google Drive. The folder is hidden, so you do not see it in Google Drive either.
+
+## Stop
+
+- **Disconnect this computer** stops sync here. Your words stay.
+- **Delete from Google Drive** removes the hidden folder and disconnects all devices. The words on each device stay.
+
+## If something does not work
+
+- **"Google does not know this client file":** the type in step 5 was another one. Make a new client.
+- **"The Google Drive API is not switched on":** do step 2 again, and wait a few minutes.
+- **It asks to connect again every week:** step 4 is missing.
+- **"Access blocked":** you used a university or work account, or step 4 is missing.
+- **"Google hasn't verified this app":** it is your own project, so this is safe. Click **Advanced**, then go on.
 
 # Keyboard Shortcuts
 
@@ -282,7 +345,7 @@ Tools › Open Settings Folder has a file named errors.log. Please send it with 
 # Privacy & Safety
 
 - Your PDFs stay on your computer. PaperGlide has no account, no tracking and no advertising.
-- PaperGlide uses the internet only when you ask it to: Look up online sends the DOI to doi.org, Search the web and web links open your browser, Check for Updates asks github.com for the newest version, and Python Packages downloads packages when you confirm.
+- PaperGlide uses the internet only when you ask it to: Look up online sends the DOI to doi.org, Search the web and web links open your browser, Check for Updates asks github.com for the newest version, Sync talks to your own Google Drive if you connect it, and Python Packages downloads packages when you confirm.
 - Text recognition and reading aloud run on your computer. What is read is not sent anywhere.
 - An update is installed only when its fingerprint matches the one published on GitHub.
 - Scripts inside PDFs never run. Only web and email links are opened, never programs.

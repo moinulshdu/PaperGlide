@@ -82,6 +82,10 @@ class Window(QMainWindow):
         self._save_later = QTimer(self, singleShot=True, interval=1500)
         self._save_later.timeout.connect(self.save_state)
         self.say = self.toast.say
+        from .syncing import Syncing
+        self.sync = Syncing(self)
+        self.sync.changed.connect(self._sync_state)
+        self._sync_state()
 
     # ================================================================ building the window
     def _build(self):
@@ -169,6 +173,10 @@ class Window(QMainWindow):
         self.b_find.clicked.connect(lambda on: self.show_panel("search", on))
         self.side_btn["search"] = self.b_find
         row.addWidget(self.b_find)
+        self.b_sync = tool_button("sync", "Sync", th)
+        self.b_sync.clicked.connect(self.sync_window)
+        self.b_sync.hide()
+        row.addWidget(self.b_sync)
         self.b_view = tool_button("gear", "View settings", th, True)
         self.b_view.clicked.connect(self._view_popup)
         row.addWidget(self.b_view)
@@ -478,6 +486,7 @@ class Window(QMainWindow):
         act(t, "Save as Audio\u2026", self.save_audio)
         act(t, "Word Libraries\u2026", self.libraries)
         act(t, "Find Terms in My Papers\u2026", self.collect_terms)
+        act(t, "Sync My Devices\u2026", self.sync_window)
         act(t, "Recognize Text in Scanned Pages (OCR)\u2026", self.run_ocr)
         t.addSeparator()
         act(t, "Create Desktop Shortcut", self.create_shortcut)
@@ -773,6 +782,7 @@ class Window(QMainWindow):
             return
         v = self.pane[self.active if pane is None else pane].view
         if v.doc is not d:
+            self.sync.note_place()
             if v.doc is not None:
                 v.doc.pause_index()
             v.set_document(d)
@@ -808,6 +818,7 @@ class Window(QMainWindow):
         self.setWindowTitle(("%s \u2013 " % d.name if d else "") + APP_NAME)
         self.selbar.hide()
         self._save_soon()
+        self.sync.shown_doc(d)
 
     def _docs_changed(self):
         self.side.set_docs(self.docs, self.doc)
@@ -935,6 +946,8 @@ class Window(QMainWindow):
             c = self.panels["contents"]
             if c.isVisible() and self.doc and self.doc.ready:
                 c.follow(*self.view.position())
+            if hasattr(self, "sync"):
+                self.sync.moved()
 
     # ================================================================ closing, saving
     def close_doc(self, d, ask=True):
@@ -951,6 +964,8 @@ class Window(QMainWindow):
                 self.save(d, then=lambda: self.close_doc(d, False))
                 return False
         self._remember(d)
+        if d is self.doc:
+            self.sync.note_place()
         i = self.docs.index(d)
         self.docs.remove(d)
         self._closed = (getattr(self, "_closed", []) + [d.path])[-20:]
@@ -1125,6 +1140,10 @@ class Window(QMainWindow):
             self.reader.stop()
         if self._ocr:
             self._ocr.cancel()
+        if self.sync.on:
+            self.hide()
+            self.sync.close()
+            self.set.save()
         for d in self.docs:
             d.close()
         self.eng.shutdown()
@@ -2317,23 +2336,35 @@ class Window(QMainWindow):
             r.stop()
         if not voice.available() and voice.can_run() and not getattr(self, "_no_fetch", False) and not getattr(sys, "frozen", False):
             return self._fetch_voice(lambda: self.read_aloud(page, char, quick))
-        at = self.set["listened"].get(self.doc.path) if self.doc else None
+        at, where = self.set["listened"].get(self.doc.path) if self.doc else None, ""
+        far = self.sync.listened(self.doc) if self.doc else None
+        if far is not None:                                              # you went on listening on another device
+            at, where = ([far[0], far[1], ""], " on \u201c%s\u201d" % far[2]) if far else (None, "")
         self.reader = r = Reader(self.view, self.set, self.words())
         r.message.connect(lambda m: self.toast.say(m, 5000))
         r.marked.connect(self.toast.say)
         r.figure.connect(self._figure_card)
         r.finished.connect(self._paper_done)
         r.stateChanged.connect(self._reading)
+        r.stateChanged.connect(lambda on, d=self.doc: None if on else self.sync.heard(d))
+        r.said.connect(lambda _t, d=self.doc: self._heard_some(d))
         if page is None and not quick and at and 0 <= at[0] < (self.doc.n if self.doc else 0):
             if at[0] == self.view.current() or self._go_on_listening:
                 page, char = at[0], at[1]                              # you are still there: it simply goes on
             else:
-                self.show_banner("You stopped listening %s." % ("at \u201c%s\u201d, page %d" % (at[2][:60], at[0] + 1) if at[2] else "on page %d" % (at[0] + 1)),
+                self.show_banner("You stopped listening %s." % ("at \u201c%s\u201d, page %d" % (at[2][:60], at[0] + 1) if at[2] else "on page %d%s" % (at[0] + 1, where)),
                                  ("Continue there", lambda: self.reader._go(at[0], at[1]) if self.reader.on and self.reader.r is not None else self.read_aloud(at[0], at[1])), ("Stay here", lambda: None))
         self._go_on_listening = False
         r.start(page, char, quick)
 
     _go_on_listening = False
+
+    def _heard_some(self, d):
+        """Now and then while it reads, so that the phone can go on even when this computer is switched off."""
+        import time
+        if time.monotonic() - getattr(self, "_heard_at", 0) > 30:
+            self._heard_at = time.monotonic()
+            self.sync.heard(d)
 
     def mark_heard(self):
         r = getattr(self, "reader", None)
@@ -2381,6 +2412,7 @@ class Window(QMainWindow):
 
     def _paper_done(self):
         """The next paper of the listening list."""
+        self.sync.heard(self.reader.doc, ended=True)
         q = self.set["queue"]
         if not getattr(self, "_queue_on", False) or not self.doc:
             return
@@ -2658,10 +2690,42 @@ class Window(QMainWindow):
 
     def _words_changed(self):
         self.set.save()
+        self.sync.words_changed()
         r = getattr(self, "reader", None)
         if r is not None:
             r.words = self.words()
             r.rescript()
+
+    def words_from_sync(self):
+        """Another device brought words or choices: they are used from the next page on, without stopping the voice."""
+        self.set.save()
+        w = self.words()
+        r = getattr(self, "reader", None)
+        if r is not None:
+            r.words = w
+        g = getattr(self, "_libs", None)
+        if g is not None and g.isVisible():
+            g.fill()
+
+    def _sync_state(self):
+        y = self.sync
+        self.b_sync.setVisible(y.on or y.need)
+        bad = bool(y.error)
+        if self.b_sync.property("ic") != ("syncbad" if bad else "sync"):
+            from .widgets import paint_button
+            self.b_sync.setProperty("ic", "syncbad" if bad else "sync")
+            paint_button(self.b_sync, self.set["theme"])
+        self.b_sync.setToolTip("Sync: " + y.status())
+
+    def sync_window(self):
+        from .syncwindow import SyncWindow
+        g = getattr(self, "_syncw", None)
+        if g is None or not g.isVisible():
+            self._syncw = g = SyncWindow(self, self.sync)
+            g.show()
+        g.raise_()
+        g.activateWindow()
+        return g
 
     def libraries(self, path=""):
         from .wordwindows import LibrariesWindow

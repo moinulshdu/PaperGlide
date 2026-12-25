@@ -17,7 +17,7 @@ from .theme import THEMES
 
 def to_html(text, t):
     out, ul = [], False
-    fmt = lambda s: re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(s))
+    fmt = lambda s: re.sub(r"(console\.cloud\.google\.com/[\w./-]*\w)", r"<a href='https://\1' style='color:%s'>\1</a>" % t["accent"], re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(s)))
     for line in text.strip("\n").splitlines():
         li = line.startswith("- ")
         if ul and not li:
@@ -55,6 +55,7 @@ class HelpWindow(QDialog):
         self.list.currentRowChanged.connect(self._show)
         row.addWidget(self.list)
         self.text = QTextBrowser()
+        self.text.setOpenExternalLinks(True)
         self.text.document().setDocumentMargin(14)
         row.addWidget(self.text, 1)
         lay.addLayout(row, 1)

@@ -373,8 +373,11 @@ class Words:
     def __init__(self, own=None, libraries=()):
         self.own = Finder(own or {})
         said, self.sounds = {}, {}
-        for lib in reversed(list(libraries)):                     # the higher one wins
+        libraries = list(libraries)
+        for lib, sure in [(b, s) for s in (False, True) for b in reversed(libraries)]:      # what a person checked wins, then the higher library
             for q in lib.terms:
+                if bool(q["checked"]) is not sure:
+                    continue
                 t = q["term"]
                 low = t.lower()
                 if q["kind"] == "word" and (q["sounds"] or not q["like"]) and re.fullmatch(r"[a-z\u00c0-\u017f]+", low):

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.0 (December 2026)
+
+### New
+
+- **Sync My Devices.** Words, word libraries, reading and listening places, and voice choices are the same on all your computers and phones, through a hidden folder in your own Google Drive. Changes from several devices are joined, the newest one wins, and everything works without the internet and goes up later. PDFs are never uploaded.
+- When you were further in a paper on another device, PaperGlide offers to continue there, also for listening.
+- A term that you checked now wins over an unchecked one in a higher library.
+
+### Fixed
+
+- "Stop after this section" could miss the end of the section when the voice was late.
+- The tests no longer depend on the speed of the computer, which stopped the Mac installers.
+
 ## 1.3.0 (December 2026)
 
 ### New

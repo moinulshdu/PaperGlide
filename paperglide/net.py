@@ -32,6 +32,26 @@ def text(parent, url, done, timeout=15000):
     rep.finished.connect(fin)
 
 
+def ask(parent, q, done, timeout=30000):
+    """Sends a request of sync.Sync; done(dict(status, body, date)) in the window's thread. status 0: no connection."""
+    net = QNetworkAccessManager(parent)
+    r = _request(q["url"])
+    r.setTransferTimeout(timeout)
+    r.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)      # the key goes to Google only
+    for k, v in q["headers"].items():
+        r.setRawHeader(k.encode(), v.encode())
+    rep = net.sendCustomRequest(r, q["method"].encode(), (q["body"] or "").encode("utf-8"))
+
+    def fin():
+        code = rep.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        a = dict(status=int(code or 0), body=bytes(rep.readAll()).decode("utf-8", "replace"), date=bytes(rep.rawHeader("Date")).decode("latin-1"))
+        rep.deleteLater()
+        net.deleteLater()
+        done(a)
+    rep.finished.connect(fin)
+    return rep
+
+
 def download(url, path, size=0, sha256="", progress=None, stop=lambda: False):
     """Saves url as path; raises OSError when it is not complete or not the expected file."""
     loop = QEventLoop()
