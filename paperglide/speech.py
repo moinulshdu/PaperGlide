@@ -429,8 +429,8 @@ class Reader(QObject):
         at = it.get("at", it["page"])                         # a caption: the sentence before it says where we are
         return at, max((q["b"] for q in self.done[-12:] if q.get("at") == at and q["kind"] != "caption"), default=0)
 
-    def heading(self):
-        at = self._at()
+    def heading(self, it=None):
+        at = self._at() if it is None else (it["page"], it["a"])
         return next((t for p, a, t in reversed(self.places()) if (p, a) <= (at[0], at[1] + 3)), "")
 
     def left(self):
@@ -493,7 +493,13 @@ class Reader(QObject):
             return
         if lim[0] == "section":
             nx = self.plan[1] if len(self.plan) > 1 else None
-            if nx and nx[1]["kind"] == "head" and self.heard >= nx[0] - .15 or not nx and self.now is not None and self.now["kind"] == "head" and self.heading() != lim[1]:
+            if nx is None or nx[1]["kind"] != "head" or self.heard < nx[0] - .15:
+                nx = None
+                if self.plan and self.done:                    # the voice was late: the heading comes first, with nothing before it
+                    it = self.plan[0][1]
+                    if it is not self.now and it["kind"] == "head" and self.heading(it) != lim[1]:
+                        nx = self.plan[0]
+            if nx or len(self.plan) < 2 and self.now is not None and self.now["kind"] == "head" and self.heading() != lim[1]:
                 if nx and not self.quick:                      # it goes on with the heading next time
                     self.set["listened"][self.doc.path] = [nx[1]["page"], int(nx[1]["a"]), nx[1]["say"].rstrip(".")[:80]]
                 self._stop_here("Stopped at the end of the section.")
@@ -588,6 +594,8 @@ class Reader(QObject):
             self._speaking = False
             self.tts.stop()
         self.paused = False
+        if self.limit and self.limit[0] == "section":          # after a jump: the end of the section it is in now
+            self.limit = ("section", self.heading())
 
     def skip_by(self, n):
         if not self.on:

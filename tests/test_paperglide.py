@@ -555,13 +555,15 @@ def _wait(f, s=30):
         time.sleep(.004)
 
 
-def test_listening_tools(win, quiet, tmp_path):
+def test_listening_tools(win, quiet, tmp_path, monkeypatch):
     import shutil
+    pace = lambda k: monkeypatch.setenv("PAPERGLIDE_SILENT", str(k))   # slow while we look, or a short heading is over before a slow computer sees it
     f = str(tmp_path / "heard.pdf")
     shutil.copyfile(os.path.join(HERE, "science.pdf"), f)
     d = win.open_files([f])
     _wait(lambda: d.ready and win.doc is d and d.index.done)
     win.set["listened"].clear()
+    pace(3)
     win.read_aloud(0, 0)
     r = win.reader
     _wait(lambda: len(r.done) >= 2)
@@ -572,17 +574,21 @@ def test_listening_tools(win, quiet, tmp_path):
     a, b = r.left()
     assert 0 <= a <= b < 900
     here = r._at()
+    pace(1)
     r.section(1)
     _wait(lambda: win.reader.now is not None)
     assert win.reader.now["kind"] == "head" and win.reader._at() > here
     r.stop_in("section")
-    _wait(lambda: not r.on)
+    pace(5)
+    _wait(lambda: not r.on, 90)
     p, c, head = win.set["listened"][d.path]
     win.view.jump(0, 0)
+    pace(1)
     win.read_aloud()                                           # the same page: it simply goes on
     _wait(lambda: win.reader.now is not None)
     assert win.reader.now["b"] > c and win.reader.now["say"].rstrip(".") == head
     win.reader.stop_in(0)
+    pace(30)
     _wait(lambda: not win.reader.on)
     win.quick_listen()
     got = []
@@ -590,6 +596,24 @@ def test_listening_tools(win, quiet, tmp_path):
     _wait(lambda: not win.reader.on)
     assert got and len(got) < 12
     d.undo()
+
+
+def test_section_end_when_the_voice_is_late(win, quiet):
+    """The voice ran dry before a heading, so the heading is the first thing in the loudspeaker."""
+    from paperglide.speech import Reader
+    r = Reader(win.view, win.set, win.words())
+    r.doc, said = win.doc, []
+    r.heading = lambda it=None: (it or r.now)["t"]
+    r.message.connect(said.append)
+    q = lambda kind, t, a: dict(kind=kind, t=t, say=t + ".", page=0, a=a, b=a + 9, pause=0)
+    old, head, text = q("text", "One", 0), q("head", "Two", 50), q("text", "Two", 60)
+    for first, stops in ((head, True), (q("head", "One", 0), False)):
+        r.on, r.now, r.done, r.plan, r.heard, r.limit = True, old, [old], [(5.0, first), (6.0, text)], 5.0, ("section", "One")
+        r._timer()
+        assert r.on is not stops and bool(said) is stops
+        if stops:
+            assert win.set["listened"].pop(win.doc.path) == [0, 50, "Two"]
+        said.clear()
 
 
 def test_listening_list(win, quiet, tmp_path):

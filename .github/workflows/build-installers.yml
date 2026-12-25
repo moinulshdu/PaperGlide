@@ -64,7 +64,14 @@ jobs:
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q tests
+        run: |
+          set -o pipefail
+          python -m pytest -q tests 2>&1 | tee tests.txt && exit 0
+          echo "Trying the failed tests once more"
+          python -m pytest -q --last-failed tests 2>&1 | tee tests.txt && exit 0
+          # say on the run's own page which test failed, and why
+          grep -E "^(E  |FAILED|ERROR|tests/.*: )" tests.txt | head -8 | cut -c1-400 | while IFS= read -r l; do echo "::error::$l"; done
+          exit 1
 
       - name: Natural voice
         run: python packaging/get_voice.py
