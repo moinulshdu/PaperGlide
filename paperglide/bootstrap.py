@@ -61,7 +61,7 @@ def missing(required=None):
 
 def pip_install(names):
     """Install with pip; retries as a personal install when the normal one is not allowed."""
-    base = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check"]
+    base = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--only-binary", "pikepdf"]
     flags = 0x08000000 if sys.platform.startswith("win") else 0
     last = ""
     for extra in ([], ["--user"], ["--user", "--break-system-packages"]):

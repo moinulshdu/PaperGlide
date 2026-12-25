@@ -56,7 +56,8 @@ EOF
   T="$WORK/appimagetool"
   curl -fsSL --retry 5 -o "$T" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
   chmod +x "$T"
-  ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$T" --no-appstream "$A" "$DIST/PaperGlide-$VERSION-Linux-x86_64.AppImage"
+  curl -fsSL --retry 5 -o "$WORK/runtime" https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+  ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$T" --no-appstream --runtime-file "$WORK/runtime" "$A" "$DIST/PaperGlide-$VERSION-Linux-x86_64.AppImage"
   chmod +x "$DIST/PaperGlide-$VERSION-Linux-x86_64.AppImage"
 fi
 rm -rf "$WORK"

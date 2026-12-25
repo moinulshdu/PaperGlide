@@ -18,7 +18,7 @@ Get the installer from the [latest release](../../releases/latest). No Python is
 | Linux, any | `PaperGlide-…-Linux-x86_64.AppImage` |
 | Ubuntu 24.04 or newer | `PaperGlide-…-Linux-amd64.deb` |
 
-macOS 13 or newer is needed. The installers are not signed with a paid certificate, so the first start shows a warning:
+macOS 15 or newer is needed. The installers are not signed with a paid certificate, so the first start shows a warning:
 
 - **Windows:** click **More info**, then **Run anyway**.
 - **macOS:** drag PaperGlide into Applications and open it. Click **Done** on the warning, then open **System Settings › Privacy & Security** and click **Open Anyway**.

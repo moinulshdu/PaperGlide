@@ -1,3 +1,5 @@
+# always the ready-made version: building pikepdf from source fails on Macs with an Intel chip
+--only-binary pikepdf
 # Required
 PySide6>=6.6
 pypdfium2>=5.0

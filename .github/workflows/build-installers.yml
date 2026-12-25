@@ -48,7 +48,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libspeechd2 file
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libspeechd2 file \
+            libpulse0 libva2 libva-drm2 libxrandr2 libcups2t64
 
       - name: Python packages
         shell: bash
@@ -102,6 +103,13 @@ jobs:
       - name: AppImage and .deb (Linux)
         if: runner.os == 'Linux'
         run: bash packaging/linux/make_linux.sh "${{ steps.v.outputs.version }}"
+
+      - name: Say what went wrong
+        if: failure()
+        shell: bash
+        run: |
+          # shows the reason on the run's page
+          if [ -f selftest.txt ]; then grep "^FAIL" selftest.txt | sed "s/^/::error::/" || true; fi
 
       - uses: actions/upload-artifact@v6
         with:

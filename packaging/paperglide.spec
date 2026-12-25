@@ -21,6 +21,7 @@ for name in ("PySide6", "pypdfium2", "pikepdf", "numpy", "Pillow", "rapidocr-onn
     datas += copy_metadata(name)
 
 a = Analysis([os.path.join(ROOT, "PaperGlide.pyw")], pathex=[ROOT], binaries=binaries, datas=datas, hiddenimports=hidden,
+             runtime_hooks=[os.path.join(SPECPATH, "rthook_cv2.py")],
              excludes=["tkinter", "matplotlib", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtQml", "PySide6.QtQuick",
                        "PySide6.QtPdf", "PySide6.Qt3DCore", "PySide6.QtCharts", "IPython", "pytest"])
 
@@ -48,7 +49,7 @@ coll = COLLECT(exe, a.binaries, a.datas, name="PaperGlide", upx=False)
 if sys.platform == "darwin":
     app = BUNDLE(coll, name="PaperGlide.app", icon=icon, bundle_identifier="io.github.moinulshdu.paperglide", version=VERSION, info_plist={
         "CFBundleName": "PaperGlide", "CFBundleDisplayName": "PaperGlide", "CFBundleShortVersionString": VERSION, "CFBundleVersion": VERSION,
-        "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication", "NSRequiresAquaSystemAppearance": False, "LSMinimumSystemVersion": "13.0",
+        "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication", "NSRequiresAquaSystemAppearance": False, "LSMinimumSystemVersion": "15.0",
         "LSApplicationCategoryType": "public.app-category.productivity",
         "CFBundleDocumentTypes": [{"CFBundleTypeName": "PDF document", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate",
                                    "LSItemContentTypes": ["com.adobe.pdf"]}]})
