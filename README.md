@@ -1,0 +1,69 @@
+<p align="center"><img src="paperglide/assets/icon.png" width="128" alt="PaperGlide icon"></p>
+
+# PaperGlide
+
+A fast, clean PDF reader for Windows, macOS and Linux. It stays smooth with 50 PDFs open, and copies exactly what you select, equations included, as text or as a sharp picture.
+
+![PaperGlide with a paper in vertical split view](docs/screenshots/split.png)
+
+## Download
+
+Get the installer from the [latest release](../../releases/latest). No Python is needed.
+
+| System | File |
+|---|---|
+| Windows 10 or 11 | `PaperGlide-…-Windows-Setup.exe` |
+| Mac with Apple chip (M1 or newer) | `PaperGlide-…-macOS-AppleSilicon.dmg` |
+| Mac with Intel chip | `PaperGlide-…-macOS-Intel.dmg` |
+| Linux, any | `PaperGlide-…-Linux-x86_64.AppImage` |
+| Ubuntu 24.04 or newer | `PaperGlide-…-Linux-amd64.deb` |
+
+macOS 13 or newer is needed. The installers are not signed with a paid certificate, so the first start shows a warning:
+
+- **Windows:** click **More info**, then **Run anyway**.
+- **macOS:** drag PaperGlide into Applications and open it. Click **Done** on the warning, then open **System Settings › Privacy & Security** and click **Open Anyway**.
+- **Linux AppImage:** right-click the file, open **Properties**, allow it to run as a program, then double-click it.
+
+## What it does
+
+- **Exact selection.** Start and end anywhere in a line. Copy as text, or as an image at 300, 600 or 1200 dpi, or as a vector PDF.
+- **Split view**, side by side or one above the other, with the same PDF or two different ones.
+- **Jump and come back.** Click "Fig. 2" or "Eq. (3)" to go there, or point at it for a preview. **Back to page …** returns to the exact spot.
+- **Markup:** highlight, underline, strike through, text, notes, pen, shapes, signatures and forms, saved as standard PDF annotations.
+- **Many PDFs:** tabs at the top, left or right, named groups, and search in all open PDFs.
+- **Research tools:** figure and equation list, measuring from a scale bar, graph reader, table copy, notes to Word, BibTeX.
+- **Comfort:** night and sepia colors, read aloud, text recognition for scans, and everything is as you left it next time.
+
+![A selection with an equation in the Snapshot panel](docs/screenshots/snapshot.png)
+
+![Open PDFs in a side list with groups, night colors](docs/screenshots/night.png)
+
+The complete guide is in [USER_MANUAL.md](USER_MANUAL.md) and in the app's Help menu.
+
+## Run it from the source code
+
+You need Python 3.10 or newer (3.12 for text recognition). Then double-click:
+
+- Windows: `Start PaperGlide (Windows).bat`
+- macOS: `Start PaperGlide (macOS).command`
+- Linux: `start_paperglide.sh`
+
+The first start asks before it installs the Python packages.
+
+## Privacy
+
+Your PDFs stay on your computer. There is no account and no tracking. The internet is used only when you ask for it, for example to look up a DOI.
+
+## Make the installers
+
+See [docs/GITHUB_GUIDE.md](docs/GITHUB_GUIDE.md). GitHub builds all of them; no Terminal is needed.
+
+## Credits
+
+The idea, features and design of PaperGlide are by moinulshdu (moinulshdu@gmail.com), who directed its development step by step. The code and documentation were written with the help of Claude, an AI assistant made by Anthropic (model: Claude Opus 5.6), December 2026.
+
+PaperGlide uses Qt for Python (LGPL), PDFium (BSD, Apache), pikepdf (MPL 2.0), RapidOCR (Apache), ONNX Runtime (MIT), NumPy, Pillow, and the fonts Inter, Caveat, Dancing Script, Great Vibes and Sacramento (SIL Open Font License).
+
+## License
+
+MIT. See [LICENSE](LICENSE). If PaperGlide helps your work, a kind acknowledgment would be warmly appreciated.

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PaperGlide
+GenericName=PDF Reader
+Comment=Fast, clean PDF reader
+Exec=paperglide %F
+Icon=paperglide
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+StartupWMClass=paperglide

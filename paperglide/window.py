@@ -1,0 +1,2205 @@
+"""The main window."""
+from __future__ import annotations
+
+import html
+import os
+import re
+import sys
+import traceback
+import urllib.parse
+
+from PySide6.QtCore import QByteArray, QMimeData, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QGuiApplication, QImage, QKeySequence, QPainter, QPalette
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QProgressDialog, QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
+
+from . import APP_NAME, __version__, analysis, dialogs, export, icons, ocr, paint, saver, textlayout
+from . import engine as E
+from .model import Document, ImageCache
+from .panels import KIND, Contents, Figures, Notes, Search, SideTabs, Snapshot, Thumbs
+from .settings import Settings, folder
+from .theme import THEMES, sheet
+from .view import MARKS, SHAPES, PageView
+from .widgets import AnnotBar, PaneHead, SelectionBar, Swatches, TabStrip, Toast, repaint_icons, segmented, tool_button
+
+MAC = sys.platform == "darwin"
+
+
+class Pane(QFrame):
+    def __init__(self, win, k):
+        super().__init__(objectName="pane")
+        self.k = k
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(1, 1, 1, 1)
+        lay.setSpacing(0)
+        self.head = PaneHead(win.set["theme"])
+        lay.addWidget(self.head)
+        self.view = PageView(win.eng, win.cache, win.set)
+        lay.addWidget(self.view, 1)
+        v, h = self.view, self.head
+        v.pageChanged.connect(lambda i: h.show_page(i, v.doc.n if v.doc else 0))
+        v.zoomChanged.connect(lambda z: h.b_pct.setText("%d%%" % round(z * 100)))
+        h.goPage.connect(lambda i: (v.jump(i, 0), v.setFocus()))
+        h.zoom.connect(self._zoom)
+
+    def _zoom(self, z):
+        v = self.view
+        v.set_zoom(v.zoom * 1.15) if z == "in" else v.set_zoom(v.zoom / 1.15) if z == "out" else v.set_fit(z) if isinstance(z, str) else v.set_zoom(z)
+
+
+class Window(QMainWindow):
+    def __init__(self, settings=None):
+        super().__init__()
+        self.set = settings or Settings()
+        self.eng = E.Engine()
+        self.cache = ImageCache()
+        self.docs = []
+        self.tool = "select"
+        self.shape = None                 # what the snapshot shows: [(page, rect, holes)]
+        self.shape_doc = None
+        self.snap_img = None
+        self._closing = False
+        self._scale_text = "100 nm"
+        self._net = None
+        self._ocr = None
+        self._search_jobs = []
+        self.setWindowTitle(APP_NAME)
+        self.setAcceptDrops(True)
+        self.setMinimumSize(760, 480)
+        self._build()
+        self._menus()
+        self.apply_theme()
+        if not (self.set["geometry"] and self.restoreGeometry(QByteArray.fromBase64(self.set["geometry"].encode()))):
+            a = QGuiApplication.primaryScreen().availableGeometry()
+            self.resize(min(1400, int(a.width() * .92)), min(900, int(a.height() * .92)))
+            self.move(a.center() - self.rect().center())
+        self._layout_state()
+        self.set_tool("select")
+        self._poll = QTimer(self, interval=1500)
+        self._poll.timeout.connect(self._check_files)
+        self._poll.start()
+        self._save_later = QTimer(self, singleShot=True, interval=1500)
+        self._save_later.timeout.connect(self.save_state)
+        self.say = self.toast.say
+
+    # ================================================================ building the window
+    def _build(self):
+        s = self.set
+        th = s["theme"]
+        root = QWidget(objectName="root")
+        self.setCentralWidget(root)
+        col = QVBoxLayout(root)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        # tabs
+        self.strip = QFrame(objectName="strip")
+        row = QHBoxLayout(self.strip)
+        row.setContentsMargins(10, 4, 10, 0)
+        row.setSpacing(4)
+        self.tabs = TabStrip(th)
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.tabs.tabCloseRequested.connect(lambda i: self.close_doc(self._doc_id(self.tabs.tabData(i))))
+        self.tabs.tabMoved.connect(self._tab_moved)
+        self.tabs.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tabs.customContextMenuRequested.connect(self._tab_menu)
+        row.addWidget(self.tabs, 0)
+        b = tool_button("plus", "Open a PDF (Ctrl+O)", th, size=34)
+        b.clicked.connect(self.open_dialog)
+        row.addWidget(b)
+        row.addStretch(1)
+        self.strip.setFixedHeight(48)
+        col.addWidget(self.strip)
+        # toolbar
+        bar = QFrame(objectName="toolbar")
+        bar.setFixedHeight(56)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(12, 0, 12, 0)
+        row.setSpacing(3)
+        self.b_menu = tool_button("menu", "Menu", th)
+        self.b_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        row.addWidget(self.b_menu)
+        self.b_menu.setVisible(not MAC)
+        self.side_btn = {}
+        for k, ic, tip in (("contents", "panel", "Contents"), ("thumbs", "grid", "Page thumbnails"), ("figures", "fig", "Figures and equations"),
+                           ("notes", "notes", "Notes")):
+            b = tool_button(ic, tip, th, True)
+            b.clicked.connect(lambda on, k=k: self.show_panel(k, on))
+            self.side_btn[k] = b
+            row.addWidget(b)
+        row.addWidget(self._sep())
+        self.tool_btn = {}
+        for k, ic, tip in (("select", "cursor", "Select (V)"), ("snap", "snap", "Snapshot: exact text or area as an image (S)"), ("highlight", "hl", "Highlight (H)"),
+                           ("underline", "ul", "Underline, strike or wavy line (U)"), ("text", "text", "Add text or a note (T)"), ("pen", "pen", "Pen and shapes (P)"),
+                           ("image", "sign", "Signature (G)")):
+            b = tool_button(ic, tip, th, True, obj="tool")
+            b.clicked.connect(lambda _=False, k=k: self.tool_clicked(k))
+            self.tool_btn[k] = b
+            row.addWidget(b)
+        self.b_tools = tool_button("tools", "More tools", th)
+        self.b_tools.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        row.addWidget(self.b_tools)
+        row.addStretch(1)
+        seg = QFrame(objectName="seg")
+        seg.setFixedHeight(39)
+        sl = QHBoxLayout(seg)
+        sl.setContentsMargins(3, 3, 3, 3)
+        sl.setSpacing(2)
+        self.split_btn = {}
+        for k, ic, tip in (("none", "one", "One view"), ("v", "vs", "Vertical split, side by side"), ("h", "hs", "Horizontal split, one above the other")):
+            b = tool_button(ic, tip, th, True, 33, "segb", 18)
+            b.clicked.connect(lambda _=False, k=k: self.set_split(k))
+            self.split_btn[k] = b
+            sl.addWidget(b)
+        row.addWidget(seg)
+        self.b_link = tool_button("link", "Scroll both views together", th, True)
+        self.b_link.setChecked(s["linked"])
+        self.b_link.toggled.connect(lambda on: s.__setitem__("linked", on))
+        row.addWidget(self.b_link)
+        row.addStretch(1)
+        self.b_undo = tool_button("undo", "Undo (Ctrl+Z)", th)
+        self.b_redo = tool_button("redo", "Redo (Ctrl+Shift+Z)", th)
+        self.b_save = tool_button("save", "Save (Ctrl+S)", th)
+        self.b_undo.clicked.connect(lambda: self.doc and self.doc.undo())
+        self.b_redo.clicked.connect(lambda: self.doc and self.doc.redo())
+        self.b_save.clicked.connect(lambda: self.save())
+        for b in (self.b_undo, self.b_redo, self.b_save):
+            row.addWidget(b)
+        self.b_find = tool_button("search", "Find (Ctrl+F)", th, True)
+        self.b_find.clicked.connect(lambda on: self.show_panel("search", on))
+        self.side_btn["search"] = self.b_find
+        row.addWidget(self.b_find)
+        self.b_view = tool_button("gear", "View settings", th, True)
+        self.b_view.clicked.connect(self._view_popup)
+        row.addWidget(self.b_view)
+        col.addWidget(bar)
+        self.bar = bar
+        # options of the current tool
+        self.options = QFrame(objectName="options")
+        self.opt = QHBoxLayout(self.options)
+        self.opt.setContentsMargins(16, 0, 16, 8)
+        self.opt.setSpacing(6)
+        self.options.hide()
+        col.addWidget(self.options)
+        # message bar
+        self.banner = QFrame(objectName="banner")
+        bl = QHBoxLayout(self.banner)
+        bl.setContentsMargins(14, 6, 8, 6)
+        self.banner_text = QLabel(wordWrap=True)
+        bl.addWidget(self.banner_text, 1)
+        self.banner_btns = QHBoxLayout()
+        bl.addLayout(self.banner_btns)
+        self.banner.hide()
+        wrap = QVBoxLayout()
+        wrap.setContentsMargins(12, 0, 12, 0)
+        wrap.addWidget(self.banner)
+        col.addLayout(wrap)
+        # body
+        self.body = QSplitter(Qt.Orientation.Horizontal)
+        self.body.setHandleWidth(9)
+        self.body.setChildrenCollapsible(False)
+        self.body.setContentsMargins(12, 4, 12, 12)
+        col.addWidget(self.body, 1)
+        self.side = SideTabs(s)
+        self.side.page_of = self.page_of
+        self.side.picked.connect(self.activate)
+        self.side.closeDoc.connect(self.close_doc)
+        self.side.openPdf.connect(self.open_dialog)
+        self.side.menuFor.connect(self.doc_menu)
+        self.side.groupMenu.connect(self.group_menu)
+        self.left = QStackedWidget()
+        self.right = QStackedWidget()
+        self.panels = dict(contents=Contents(s), thumbs=Thumbs(s, self.eng), search=Search(s), figures=Figures(s, self.eng), notes=Notes(s), snapshot=Snapshot(s))
+        self.where = dict(contents="left", thumbs="left", search="left", figures="right", notes="right", snapshot="right")
+        for k, w in self.panels.items():
+            getattr(self, self.where[k]).addWidget(w)
+            w.closed.connect(lambda k=k: self.show_panel(k, False))
+        for w, lo in ((self.side, 220), (self.left, 200), (self.right, 250)):
+            w.setMinimumWidth(lo)
+        self.panes = QSplitter(Qt.Orientation.Horizontal)
+        self.panes.setHandleWidth(9)
+        self.panes.setChildrenCollapsible(False)
+        self.pane = [Pane(self, 0), Pane(self, 1)]
+        for q in self.pane:
+            self.panes.addWidget(q)
+            v = q.view
+            v.activated.connect(lambda k=q.k: self.focus_pane(k))
+            v.pageChanged.connect(lambda _i, k=q.k: self._page_changed(k))
+            v.selectionDone.connect(lambda k=q.k: self._selected(k))
+            v.annotPicked.connect(lambda a, k=q.k: self._annot_picked(k, a))
+            v.rectPicked.connect(self._rect)
+            v.lineDrawn.connect(self._line)
+            v.openLink.connect(self.open_link)
+            v.jumpOther.connect(self._jump_other)
+            v.scrolledBy.connect(lambda d, k=q.k: self._linked(k, d))
+            v.toolDone.connect(lambda: self.set_tool("select"))
+            v.message.connect(lambda m: self.toast.say(m))
+            v.verticalScrollBar().valueChanged.connect(lambda _v, k=q.k: self._moved(k))
+            q.head.close.connect(lambda k=q.k: self.close_pane(k))
+            v.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            v.customContextMenuRequested.connect(lambda p, k=q.k: self._view_menu(k, p))
+        self.active = 0
+        self.empty = self._start_page()
+        self.mid = QStackedWidget()
+        self.mid.addWidget(self.empty)
+        self.mid.addWidget(self.panes)
+        self._place_side()
+        self.toast = Toast(root)
+        self.selbar = SelectionBar(self.pane[0].view.viewport())
+        self.selbar.act.connect(self.selection_action)
+        self.abar = AnnotBar(self.pane[0].view.viewport(), th)
+        self.abar.recolor.connect(lambda c: self.doc and self.doc.modify(self.abar.aid, color=c))
+        self.abar.remove.connect(lambda: self.doc and self.doc.remove(self.abar.aid))
+        self.abar.note.connect(self._note_edited)
+        # panels -> actions
+        p = self.panels
+        p["contents"].go.connect(lambda i, y: self.view.jump(i, max(0, y - 26)))
+        p["thumbs"].go.connect(lambda i, y: self.view.jump(i, y))
+        p["thumbs"].reorder.connect(self.reorder)
+        p["thumbs"].insertPdf.connect(self.insert_pdf)
+        p["thumbs"].extract.connect(self.extract_pages)
+        p["figures"].go.connect(lambda i, r: self.view.show_rect(i, r))
+        p["figures"].copyFig.connect(self.copy_figure)
+        p["figures"].saveFigs.connect(self.save_figures)
+        p["notes"].go.connect(self._go_note)
+        p["notes"].export.connect(self.export_notes)
+        p["notes"].removed.connect(lambda ids: self.doc.remove(*ids))
+        p["search"].run.connect(self.search)
+        p["search"].go.connect(self._go_hit)
+        p["snapshot"].copy.connect(self.copy_image)
+        p["snapshot"].save.connect(self.save_image)
+        p["snapshot"].copyText.connect(lambda: (QGuiApplication.clipboard().setText(p["snapshot"].text.toPlainText()), self.toast.say("Text copied.")))
+        p["snapshot"].changed.connect(self._make_snapshot)
+
+    def _sep(self):
+        w = QFrame()
+        w.setFixedSize(13, 22)
+        w.setStyleSheet("border-left: 1px solid rgba(130,145,155,.5); margin-left: 6px;")
+        return w
+
+    def _start_page(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.addStretch(2)
+        pic = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        from PySide6.QtGui import QPixmap
+        pm = QPixmap(asset("icon.png"))
+        if not pm.isNull():
+            pm = pm.scaled(224, 224, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            pm.setDevicePixelRatio(2)
+            pic.setPixmap(pm)
+        lay.addWidget(pic)
+        t = QLabel("Open a PDF to start reading", alignment=Qt.AlignmentFlag.AlignCenter)
+        t.setStyleSheet("font-size: 20px; font-weight: 600;")
+        lay.addWidget(t)
+        lay.addWidget(QLabel("You can also drop PDF files anywhere in this window.", objectName="soft", alignment=Qt.AlignmentFlag.AlignCenter))
+        lay.addSpacing(10)
+        row = QHBoxLayout()
+        row.addStretch()
+        b = QPushButton("Open PDF\u2026", objectName="primary")
+        b.clicked.connect(self.open_dialog)
+        row.addWidget(b)
+        row.addStretch()
+        lay.addLayout(row)
+        lay.addSpacing(18)
+        self.recent_box = QVBoxLayout()
+        lay.addLayout(self.recent_box)
+        lay.addStretch(3)
+        return w
+
+    def _fill_recent(self):
+        while self.recent_box.count():
+            x = self.recent_box.takeAt(0).widget()
+            if x:
+                x.deleteLater()
+        rec = [p for p in self.set["recent"] if os.path.exists(p)][:6]
+        if rec:
+            self.recent_box.addWidget(QLabel("Recent", objectName="soft", alignment=Qt.AlignmentFlag.AlignCenter))
+        for p in rec:
+            b = QPushButton(os.path.basename(p), toolTip=p)
+            b.setMaximumWidth(460)
+            b.clicked.connect(lambda _=False, p=p: self.open_files([p]))
+            self.recent_box.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
+
+    def _place_side(self):
+        """Put the list of open PDFs at the top, left or right."""
+        t = self.set["tabs"]
+        order = [self.left, self.mid, self.right]
+        if t == "left":
+            order.insert(0, self.side)
+        elif t == "right":
+            order.append(self.side)
+        else:
+            self.side.setParent(None)
+        for i, w in enumerate(order):
+            if self.body.indexOf(w) != i:
+                self.body.insertWidget(i, w)
+        for i, w in enumerate(order):
+            self.body.setStretchFactor(i, 1 if w is self.mid else 0)
+        self.side.setVisible(t != "top" and bool(self.docs))
+        self.strip.setVisible(t == "top" and bool(self.docs))
+
+    def _sizes(self):
+        """Give each panel its remembered width."""
+        want = {self.side: self.set["side_width"], self.left: self.set["panel_width"], self.right: self.set["right_width"]}
+        ws = [self.body.widget(i) for i in range(self.body.count())]
+        used = sum(want[w] for w in ws if w in want and w.isVisibleTo(self.body))
+        total = max(600, self.body.width() - 24)
+        self.body.setSizes([want[w] if w in want else max(320, total - used) for w in ws])
+
+    def _keep_sizes(self):
+        for i, w in enumerate(self.body.sizes()):
+            q = self.body.widget(i)
+            if w > 60 and q.isVisible():
+                for k, x in (("side_width", self.side), ("panel_width", self.left), ("right_width", self.right)):
+                    if q is x:
+                        self.set[k] = w
+
+    def _layout_state(self):
+        self.set_split(self.set["split"], first=True)
+        for side in ("left", "right"):
+            k = self.set[side]
+            getattr(self, side).setVisible(False)
+            if k in self.panels and self.where[k] == side and k not in ("snapshot", "search"):
+                self.show_panel(k, True)
+            else:
+                self.set[side] = ""
+        self._refresh()
+        QTimer.singleShot(0, self._sizes)
+        self.body.splitterMoved.connect(lambda *_: self._keep_sizes())
+        self.panes.splitterMoved.connect(self._keep_sash)
+
+    def _keep_sash(self, *_):
+        a, b = self.panes.sizes()
+        if a and b:
+            self.set["sash"] = a / (a + b)
+
+    # ================================================================ menus
+    def _menus(self):
+        mb = self.menuBar()
+        self.acts = {}
+
+        def act(menu, name, fn, key=None, check=None, k=None):
+            a = QAction(name, self)
+            if key:
+                a.setShortcuts([QKeySequence(x) for x in (key if isinstance(key, (list, tuple)) else [key])])
+            if check is not None:
+                a.setCheckable(True)
+                a.setChecked(check)
+            a.triggered.connect(lambda on=False: fn(on) if check is not None else fn())
+            menu.addAction(a)
+            self.addAction(a)
+            if k:
+                self.acts[k] = a
+            return a
+        v = lambda: self.view
+        f = mb.addMenu("&File")
+        act(f, "Open\u2026", self.open_dialog, "Ctrl+O")
+        self.m_recent = f.addMenu("Open Recent")
+        self.m_recent.aboutToShow.connect(self._recent_menu)
+        self.m_groups = f.addMenu("Open Group")
+        self.m_groups.aboutToShow.connect(self._groups_menu)
+        act(f, "Reopen Closed PDF", self.reopen, "Ctrl+Shift+T")
+        f.addSeparator()
+        act(f, "Save", self.save, "Ctrl+S")
+        act(f, "Save As\u2026", self.save_as, "Ctrl+Shift+S")
+        act(f, "Export Notes to Word\u2026", lambda: self.export_notes("docx"))
+        act(f, "Print\u2026", self.print_doc, "Ctrl+P")
+        f.addSeparator()
+        act(f, "Show File in Folder", self.reveal)
+        act(f, "Close PDF", lambda: self.close_doc(self.doc), "Ctrl+W")
+        a = act(f, "Quit", self.close, "Ctrl+Q")
+        a.setMenuRole(QAction.MenuRole.QuitRole)
+        e = mb.addMenu("&Edit")
+        act(e, "Undo", lambda: self.doc and self.doc.undo(), "Ctrl+Z", k="undo")
+        act(e, "Redo", lambda: self.doc and self.doc.redo(), ["Ctrl+Shift+Z", "Ctrl+Y"], k="redo")
+        e.addSeparator()
+        act(e, "Copy Text", self.copy_text, "Ctrl+C")
+        act(e, "Copy as Image", self.copy_selection_image, "Ctrl+Shift+C")
+        act(e, "Select All", lambda: v().select_all(), "Ctrl+A")
+        e.addSeparator()
+        act(e, "Find\u2026", lambda: self.find("one"), "Ctrl+F")
+        act(e, "Find in All Open PDFs\u2026", lambda: self.find("all"), "Ctrl+Shift+F")
+        act(e, "Next Match", lambda: self.panels["search"].step(1), ["F3", "Ctrl+Return"] if not MAC else ["Ctrl+G"])
+        act(e, "Previous Match", lambda: self.panels["search"].step(-1), "Shift+F3")
+        w = mb.addMenu("&View")
+        for k, n in (("contents", "Contents"), ("thumbs", "Page Thumbnails"), ("figures", "Figures and Equations"), ("notes", "Notes")):
+            act(w, n, lambda on, k=k: self.show_panel(k, on), {"contents": "F6", "thumbs": "F7", "figures": "F8", "notes": "F9"}[k], False, "p_" + k)
+        w.addSeparator()
+        for k, n, key in (("none", "One View", "Ctrl+1"), ("v", "Vertical Split", "Ctrl+2"), ("h", "Horizontal Split", "Ctrl+3")):
+            act(w, n, lambda k=k: self.set_split(k), key)
+        w.addSeparator()
+        act(w, "Zoom In", lambda: v().set_zoom(v().zoom * 1.15), ["Ctrl++", "Ctrl+="])
+        act(w, "Zoom Out", lambda: v().set_zoom(v().zoom / 1.15), "Ctrl+-")
+        act(w, "Fit Width", lambda: v().set_fit("width"), "Ctrl+0")
+        act(w, "Fit Page", lambda: v().set_fit("page"), "Ctrl+9")
+        act(w, "Fit One Column", lambda: v().set_fit("column"), "Ctrl+8")
+        w.addSeparator()
+        act(w, "Go to Page\u2026", self.goto_page, "Ctrl+G" if not MAC else "Ctrl+Alt+G")
+        act(w, "Go to Top", lambda: v().jump(0, 0), "Ctrl+Home")
+        act(w, "Back to Where You Were", lambda: v().go_back(), "Alt+Left")
+        act(w, "Forward", lambda: v().go_forward(), "Alt+Right")
+        w.addSeparator()
+        act(w, "Next PDF", lambda: self.cycle(1), "Ctrl+Tab" if not MAC else "Meta+Tab")
+        act(w, "Previous PDF", lambda: self.cycle(-1), "Ctrl+Shift+Tab" if not MAC else "Meta+Shift+Tab")
+        w.addSeparator()
+        m = w.addMenu("Open PDFs At")
+        g = QActionGroup(self)
+        for k, n in (("top", "Top"), ("left", "Left"), ("right", "Right")):
+            g.addAction(act(m, n, lambda _on, k=k: self.set_tabs(k), None, self.set["tabs"] == k, "tabs_" + k))
+        m = w.addMenu("Colors")
+        g = QActionGroup(self)
+        for k, n in (("light", "Light"), ("sepia", "Sepia"), ("night", "Night")):
+            g.addAction(act(m, n, lambda _on, k=k: self.set_theme(k), None, self.set["theme"] == k, "theme_" + k))
+        act(w, "Full Screen", self.full_screen, "F11" if not MAC else "Ctrl+Meta+F")
+        t = mb.addMenu("&Tools")
+        sub = t.addMenu("Measure")
+        act(sub, "Set Scale from a Scale Bar", lambda: self.set_tool("scale"))
+        act(sub, "Measure a Distance", lambda: self.set_tool("measure"), "Ctrl+M" if not MAC else "Ctrl+Shift+M")
+        act(sub, "Copy Measurements", self.copy_measures)
+        act(sub, "Clear Measurements", self.clear_measures)
+        act(t, "Read a Graph", lambda: self.set_tool("graph"))
+        act(t, "Copy a Table", lambda: self.set_tool("table"))
+        act(t, "Copy Citation (BibTeX)\u2026", self.cite)
+        t.addSeparator()
+        act(t, "Read Aloud", self.read_aloud, "Ctrl+Shift+R")
+        act(t, "Recognize Text in Scanned Pages (OCR)\u2026", self.run_ocr)
+        t.addSeparator()
+        act(t, "Create Desktop Shortcut", self.create_shortcut)
+        act(t, "Make PaperGlide the Default PDF Reader\u2026", self.make_default)
+        act(t, "Open Settings Folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(folder())))
+        h = mb.addMenu("&Help")
+        from .manual import PAGES
+        for i, (n, _) in enumerate(PAGES):
+            act(h, n, lambda i=i: self.help(i), "F1" if i == 0 else None)
+        h.addSeparator()
+        act(h, "Python Packages\u2026", self.packages)
+        h.addSeparator()
+        a = act(h, "About " + APP_NAME, self.about)
+        a.setMenuRole(QAction.MenuRole.AboutRole)
+        mb.setVisible(MAC)
+        big = QMenu(self)
+        for a in mb.actions():
+            big.addAction(a)
+        self.b_menu.setMenu(big)
+        self.b_tools.setMenu(self._tools_menu(t, sub))
+        # single-letter tools work while reading, not while typing
+        self.keys = dict(V="select", S="snap", H="highlight", U="underline", T="text", P="pen", G="image", N="note", E="erase", C="column")
+
+    def _tools_menu(self, t, sub):
+        m = QMenu(self)
+        for a in t.actions()[:5]:
+            m.addAction(a)
+        m.addSeparator()
+        for a in t.actions()[5:7]:
+            m.addAction(a)
+        return m
+
+    def keyPressEvent(self, e):
+        k = e.text().upper()
+        if k in self.keys and not e.modifiers() & ~Qt.KeyboardModifier.ShiftModifier and self.doc:
+            if self.keys[k] == "column":
+                self.view.set_fit("column")
+            else:
+                self.tool_clicked(self.keys[k])
+            return
+        super().keyPressEvent(e)
+
+    # ================================================================ look
+    def set_theme(self, k):
+        self.set["theme"] = k
+        self.apply_theme()
+
+    def apply_theme(self):
+        k = self.set["theme"]
+        t = THEMES[k]
+        app = QApplication.instance()
+        pal = QPalette()
+        for r, c in ((QPalette.ColorRole.Window, "bg"), (QPalette.ColorRole.WindowText, "ink"), (QPalette.ColorRole.Base, "card"), (QPalette.ColorRole.Text, "ink"),
+                     (QPalette.ColorRole.Button, "field"), (QPalette.ColorRole.ButtonText, "ink"), (QPalette.ColorRole.Highlight, "accent"),
+                     (QPalette.ColorRole.HighlightedText, "accentink"), (QPalette.ColorRole.PlaceholderText, "soft"), (QPalette.ColorRole.Link, "accent"),
+                     (QPalette.ColorRole.AlternateBase, "panel"), (QPalette.ColorRole.ToolTipBase, "ink"), (QPalette.ColorRole.ToolTipText, "bg")):
+            pal.setColor(r, QColor(t[c]))
+        app.setPalette(pal)
+        app.setStyleSheet(sheet(t))
+        repaint_icons(self, k)
+        self.tabs.theme = k
+        self.tabs.update()
+        for q in self.pane:
+            q.view.apply_theme()
+        for w in self.panels.values():
+            if hasattr(w, "pics"):
+                w.pics.clear()
+            if hasattr(w, "_sig") and isinstance(w, Contents):
+                w._sig = None
+                w.fill()
+        self.side.refresh()
+        if "theme_" + k in getattr(self, "acts", {}):
+            self.acts["theme_" + k].setChecked(True)
+        self._save_soon()
+
+    def _view_popup(self):
+        old = getattr(self, "_pop", None)
+        if old is not None:
+            self._pop = None
+            old.deleteLater()
+            self.b_view.setChecked(False)
+            return
+        p = self._pop = QFrame(self.centralWidget(), objectName="popup")
+        lay = QVBoxLayout(p)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(8)
+        for title, items, cur, fn in (("Open PDFs", [("top", "Top"), ("left", "Left"), ("right", "Right")], self.set["tabs"], self.set_tabs),
+                                      ("Split", [("v", "Vertical"), ("h", "Horizontal")], self.set["split_default"], lambda k: self.set_split(k)),
+                                      ("Colors", [("light", "Light"), ("sepia", "Sepia"), ("night", "Night")], self.set["theme"], self.set_theme)):
+            lay.addWidget(QLabel(title, objectName="head"))
+            lay.addWidget(segmented(items, cur, fn))
+        lay.addWidget(QLabel("Your choices are kept when you close and reopen the app.", objectName="soft", wordWrap=True))
+        p.setFixedWidth(300)
+        p.adjustSize()
+        g = self.b_view.mapTo(self.centralWidget(), QPoint(self.b_view.width(), self.b_view.height() + 6))
+        p.move(g.x() - 300, g.y())
+        p.show()
+        p.raise_()
+        self.b_view.setChecked(True)
+        QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, o, e):
+        p = getattr(self, "_pop", None)
+        if p is None:
+            QApplication.instance().removeEventFilter(self)
+        elif e.type() == e.Type.MouseButtonPress and isinstance(o, QWidget) and o.window() is self:
+            if not (o is p or p.isAncestorOf(o) or o is self.b_view):
+                self._view_popup()
+        elif e.type() == e.Type.KeyPress and e.key() == Qt.Key.Key_Escape:
+            self._view_popup()
+            return True
+        return False
+
+    def set_tabs(self, k):
+        self._keep_sizes()
+        self.set["tabs"] = k
+        self._place_side()
+        self.acts["tabs_" + k].setChecked(True)
+        QTimer.singleShot(0, self._sizes)
+        self._save_soon()
+
+    def full_screen(self):
+        self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+    # ================================================================ panes
+    @property
+    def view(self):
+        return self.pane[self.active].view
+
+    @property
+    def doc(self):
+        return self.view.doc
+
+    @property
+    def other(self):
+        return self.pane[1 - self.active].view
+
+    def split_on(self):
+        return self.set["split"] != "none"
+
+    def focus_pane(self, k):
+        if k == self.active or (k == 1 and not self.split_on()):
+            return
+        self.active = k
+        self._active_changed()
+
+    def _active_changed(self):
+        for q in self.pane:
+            on = self.split_on() and q.k == self.active
+            if q.property("active") != on:
+                q.setProperty("active", on)
+                q.style().unpolish(q)
+                q.style().polish(q)
+        for bar in (self.selbar, self.abar):
+            if bar is self.abar:
+                self.abar.flush()
+            bar.hide()
+            bar.setParent(self.view.viewport())
+        self._doc_shown()
+
+    def set_split(self, k, first=False):
+        was = self.set["split"]
+        self.set["split"] = k
+        if k != "none":
+            self.set["split_default"] = k
+            self.panes.setOrientation(Qt.Orientation.Horizontal if k == "v" else Qt.Orientation.Vertical)
+        for q, b in self.split_btn.items():
+            b.setChecked(q == k)
+        self.pane[1].setVisible(k != "none")
+        self.pane[0].setVisible(True)
+        self.b_link.setVisible(k != "none")
+        for q in self.pane:
+            q.head.b_x.setVisible(k != "none")
+        if k == "none":
+            if self.active == 1:                      # keep what was being read
+                d, st = self.view.doc, self.view.state() if self.view.doc and self.view.doc.ready else None
+                self.active = 0
+                v = self.pane[0].view
+                if d is not None and st:
+                    v.states[d.id] = st
+                    if v.doc is d:
+                        v.doc = None
+                    v.set_document(d)
+            self.pane[1].view.set_document(None)
+        elif self.pane[1].view.doc is None and self.pane[0].view.doc is not None:
+            a, b = self.pane[0].view, self.pane[1].view
+            if a.doc.ready:
+                b.states[a.doc.id] = dict(a.state(), back=[], fit="auto")
+            b.set_document(a.doc)
+        s = self.set["sash"]
+        if k != "none":
+            QTimer.singleShot(0, lambda: self.panes.setSizes([int(1000 * s), int(1000 * (1 - s))]))
+        if not first:
+            self._active_changed()
+            self._save_soon()
+            if was != k:
+                for q in self.pane:
+                    QTimer.singleShot(30, q.view.request)
+
+    def close_pane(self, k):
+        self.active = 1 - k
+        self.set_split("none")
+
+    def _linked(self, k, d):
+        if self.b_link.isChecked() and self.split_on():
+            o = self.pane[1 - k].view
+            if o.doc:
+                o.scroll_by(d * o.zoom / self.pane[k].view.zoom)
+
+    def _jump_other(self, page, y):
+        d = self.sender().doc if isinstance(self.sender(), PageView) else self.doc
+        if not self.split_on():
+            self.set_split(self.set["split_default"])
+        o = self.pane[1 - self.active].view
+        if o.doc is not d:
+            o.set_document(d)
+        QTimer.singleShot(0, lambda: o.jump(page, max(0, y - 40)))
+
+    # ================================================================ open PDFs
+    def _doc_id(self, i):
+        return next((d for d in self.docs if d.id == i), None)
+
+    def page_of(self, d):
+        for q in (self.pane[self.active], self.pane[1 - self.active]):
+            if q.view.doc is d and d.ready:
+                return q.view.current()
+        st = self.pane[0].view.states.get(d.id) or self.pane[1].view.states.get(d.id) or self.set["positions"].get(d.path) or {}
+        return int(st.get("page", 0))
+
+    def open_dialog(self):
+        fs, _ = QFileDialog.getOpenFileNames(self, "Open PDF", self._dir(), "PDF files (*.pdf);;All files (*)")
+        self.open_files(fs)
+
+    def _dir(self):
+        return self.set["last_dir"] if os.path.isdir(self.set["last_dir"]) else os.path.expanduser("~")
+
+    def open_files(self, paths, group="", activate=True, quiet=False):
+        """Open files as tabs; a file that is already open is shown."""
+        last = None
+        for p in paths:
+            p = os.path.abspath(p)
+            d = next((d for d in self.docs if os.path.normcase(d.path) == os.path.normcase(p)), None)
+            if d is None:
+                if not os.path.isfile(p):
+                    if not quiet:
+                        self.toast.say("\u201c%s\u201d was not found." % os.path.basename(p))
+                    continue
+                d = Document(self.eng, self.cache, p, self)
+                d.group = group or next((g for g, ps in self.set["groups"].items() if p in ps), "")
+                d.titled.connect(lambda d=d: self._retitle(d))
+                d.dirtyChanged.connect(lambda d=d: self._dirty(d))
+                d.changed.connect(lambda d=d: self._changed(d))
+                d.indexed.connect(lambda _n, d=d: self._indexed(d))
+                d.loaded.connect(lambda d=d: self._loaded(d))
+                d.failed.connect(lambda m, d=d: self._failed(d, m))
+                d.needPassword.connect(lambda again, d=d: self._password(d, again))
+                d.pagesChanged.connect(lambda d=d: self._pages_changed(d))
+                self.docs.append(d)
+                i = self.tabs.blockSignals(True)
+                k = self.tabs.addTab(d.name)
+                self.tabs.setTabData(k, d.id)
+                self.tabs.setTabToolTip(k, d.path)
+                self.tabs.blockSignals(i)
+                if not quiet:
+                    self.set["last_dir"] = os.path.dirname(p)
+                r = self.set["recent"]
+                self.set["recent"] = ([p] + [x for x in r if x != p])[:24]
+            last = d
+        if last is not None:
+            self._docs_changed()
+            if activate:
+                self.activate(last)
+            QTimer.singleShot(300, self._warm)
+        return last
+
+    def _warm(self):
+        """Learn the titles of PDFs that are open but not shown yet, a few at a time."""
+        todo = [d for d in self.docs if not d.ready and not d.loading and not d.error]
+        for d in todo[:4]:
+            d.load(prio=E.P_INDEX)
+        if todo and not self._closing:
+            QTimer.singleShot(120, self._warm)
+
+    def activate(self, d, pane=None):
+        if d is None:
+            return
+        v = self.pane[self.active if pane is None else pane].view
+        if v.doc is not d:
+            if v.doc is not None:
+                v.doc.pause_index()
+            v.set_document(d)
+        self.mid.setCurrentWidget(self.panes)
+        self._doc_shown()
+
+    def _doc_shown(self):
+        d = self.doc
+        i = next((i for i in range(self.tabs.count()) if d and self.tabs.tabData(i) == d.id), -1)
+        b = self.tabs.blockSignals(True)
+        self.tabs.setCurrentIndex(i)
+        self.tabs.blockSignals(b)
+        for q in self.pane:
+            x = q.view.doc
+            q.head.set_title(x.name if x else "")
+            q.head.show_page(q.view.current() if x and x.ready else 0, x.n if x else 0)
+        self.side.show_current(d)
+        for k in ("contents", "thumbs", "figures", "notes"):
+            p = self.panels[k]
+            if p.isVisibleTo(self) and p.doc is not d:
+                p.set_document(d)
+            elif not p.isVisibleTo(self):
+                p.doc = None
+        if d and d.ready:
+            d.want_outline()
+            d.start_index()
+        self._refresh()
+        self._page_changed(self.active)
+        if d:
+            if d.file_changed():
+                self._check_files()
+            self.view.setFocus()
+        self.setWindowTitle(("%s \u2013 " % d.name if d else "") + APP_NAME)
+        self.selbar.hide()
+        self._save_soon()
+
+    def _docs_changed(self):
+        self.side.set_docs(self.docs, self.doc)
+        on = bool(self.docs)
+        self.strip.setVisible(on and self.set["tabs"] == "top")
+        self.side.setVisible(on and self.set["tabs"] != "top")
+        self.mid.setCurrentWidget(self.panes if on else self.empty)
+        if not on:
+            self._fill_recent()
+        QTimer.singleShot(0, self._sizes)
+        self._save_soon()
+
+    def _tab_changed(self, i):
+        if i >= 0:
+            self.activate(self._doc_id(self.tabs.tabData(i)))
+
+    def _tab_moved(self, a, b):
+        self.docs = [self._doc_id(self.tabs.tabData(i)) for i in range(self.tabs.count())]
+        self.side.set_docs(self.docs, self.doc)
+        self._save_soon()
+
+    def cycle(self, k):
+        if len(self.docs) > 1 and self.doc in self.docs:
+            self.activate(self.docs[(self.docs.index(self.doc) + k) % len(self.docs)])
+
+    def _loaded(self, d):
+        if d in [q.view.doc for q in self.pane]:
+            self._doc_shown()
+            r = d.recovery()
+            if r:
+                self._offer_recovery(d, r)
+        else:
+            d.first_page()
+        self.side.refresh()
+
+    def _failed(self, d, msg):
+        if d is self.doc:
+            self.toast.say(msg, 5000)
+        d.error = msg
+        for q in self.pane:
+            q.view.viewport().update()
+
+    def _password(self, d, again):
+        if d is not self.doc:
+            d.error = "This PDF needs a password. Click here to enter it."
+            return
+        t, ok = QInputDialog.getText(self, "Password", ("That password did not work. Try again.\n\n" if again else "") +
+                                     "\u201c%s\u201d is protected. Enter its password:" % d.name, QLineEdit.EchoMode.Password)
+        if ok:
+            d.error = ""
+            d.load(t)
+        else:
+            self.close_doc(d)
+
+    def _retitle(self, d):
+        for i in range(self.tabs.count()):
+            if self.tabs.tabData(i) == d.id:
+                self.tabs.setTabText(i, d.name)
+                self.tabs.setTabToolTip(i, d.title + "\n" + d.path)
+        for q in self.pane:
+            if q.view.doc is d:
+                q.head.set_title(d.name)
+        self.side.fill()
+        self.side.show_current(self.doc)
+        if d is self.doc:
+            self.setWindowTitle("%s \u2013 %s" % (d.name, APP_NAME))
+
+    def _dirty(self, d):
+        (self.tabs.dirty.add if d.dirty else self.tabs.dirty.discard)(d.id)
+        self.tabs.update()
+        self.side.refresh()
+        self._refresh()
+
+    def _changed(self, d):
+        if d is self.doc:
+            if self.panels["notes"].isVisibleTo(self):
+                self.panels["notes"].fill()
+            if self.panels["thumbs"].isVisibleTo(self):
+                self.panels["thumbs"].list.viewport().update()
+            if self.abar.isVisible() and d.get(self.abar.aid) is None:
+                self.abar.aid = None
+                self.abar.hide()
+
+    def _pages_changed(self, d):
+        for q in self.pane:
+            if q.view.doc is d:
+                q.head.show_page(q.view.current(), d.n)
+        if d is self.doc:
+            self.panels["thumbs"].set_document(d)
+            self.panels["figures"].pics.clear()
+            self.panels["contents"].set_document(d)
+            self.panels["figures"].set_document(d)
+        d.start_index()
+
+    def _indexed(self, d):
+        if d is self.doc:
+            for k in ("contents", "figures"):
+                if self.panels[k].isVisibleTo(self):
+                    self.panels[k].fill()
+            self._page_changed(self.active)
+
+    def _refresh(self):
+        d = self.doc
+        on = bool(d and d.ready)
+        for b in list(self.side_btn.values()) + list(self.tool_btn.values()) + [self.b_tools, *self.split_btn.values()]:
+            b.setEnabled(on)
+        self.b_undo.setEnabled(on and d.can_undo)
+        self.b_redo.setEnabled(on and d.can_redo)
+        self.b_save.setEnabled(on and d.dirty)
+
+    def _page_changed(self, k):
+        if k != self.active or not self.doc or not self.doc.ready:
+            return
+        i = self.view.current()
+        self.panels["thumbs"].follow(i)
+        p, y = self.view.position()
+        self.panels["contents"].follow(p, y)
+        self.side.tree.viewport().update()
+        self._save_soon()
+
+    def _moved(self, k):
+        if k == self.active:
+            if self.selbar.isVisible():
+                self._place_selbar()
+            c = self.panels["contents"]
+            if c.isVisible() and self.doc and self.doc.ready:
+                c.follow(*self.view.position())
+
+    # ================================================================ closing, saving
+    def close_doc(self, d, ask=True):
+        if d is None:
+            return False
+        for q in self.pane:
+            if q.view.doc is d and q.view._editor:
+                q.view._editor.commit()
+        if ask and d.dirty:
+            r = self._ask_save(d)
+            if r is None:
+                return False
+            if r:
+                self.save(d, then=lambda: self.close_doc(d, False))
+                return False
+        self._remember(d)
+        i = self.docs.index(d)
+        self.docs.remove(d)
+        self._closed = (getattr(self, "_closed", []) + [d.path])[-20:]
+        b = self.tabs.blockSignals(True)
+        for k in range(self.tabs.count()):
+            if self.tabs.tabData(k) == d.id:
+                self.tabs.removeTab(k)
+                break
+        self.tabs.blockSignals(b)
+        nxt = self.docs[min(i, len(self.docs) - 1)] if self.docs else None
+        for q in self.pane:
+            if q.view.doc is d:
+                q.view.set_document(nxt if q.k == self.active or self.split_on() else None)
+            q.view.states.pop(d.id, None)
+        for p in self.panels.values():
+            if p.doc is d:
+                p.set_document(None)
+        if self.shape_doc is d:
+            self.shape = self.shape_doc = None
+            self.panels["snapshot"].show_result(None, "")
+        d.close()
+        self._docs_changed()
+        self._doc_shown()
+        d.deleteLater()
+        return True
+
+    def _ask_save(self, d):
+        m = QMessageBox(self)
+        m.setWindowTitle(APP_NAME)
+        m.setText("Save your changes to \u201c%s\u201d?" % d.name)
+        m.setInformativeText("Your markup is lost if you don't save it.")
+        a = m.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
+        b = m.addButton("Don't save", QMessageBox.ButtonRole.DestructiveRole)
+        m.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        m.setDefaultButton(a)
+        m.exec()
+        return True if m.clickedButton() is a else False if m.clickedButton() is b else None
+
+    def reopen(self):
+        c = getattr(self, "_closed", [])
+        if c:
+            self.open_files([c.pop()])
+
+    def _commit(self):
+        for q in self.pane:
+            if q.view._editor:
+                q.view._editor.commit()
+        if self.abar.isVisible():
+            aid = self.abar.aid
+            self.abar.flush()
+            self.abar.aid = aid
+
+    def save(self, d=None, then=None):
+        d = d or self.doc
+        if d is None or not d.ready:
+            return
+        self._commit()
+        if not d.dirty:
+            return then and then()
+        self._write(d, d.path, then)
+
+    def save_as(self, path=None):
+        d = self.doc
+        if d is None or not d.ready:
+            return
+        self._commit()
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Save as", d.path, "PDF files (*.pdf)")
+        if path:
+            if not path.lower().endswith(".pdf"):
+                path += ".pdf"
+            self._write(d, path)
+
+    def _write(self, d, path, then=None):
+        def done(err):
+            if err:
+                traceback.print_exception(err)
+                self._message("\u201c%s\u201d could not be saved." % os.path.basename(path),
+                              "The file or its folder may be read-only, or another program may be using it. Your changes are still here. "
+                              "Try File \u203a Save As with another place.\n\n(%s)" % err)
+                return
+            self.toast.say("Saved.")
+            for q in self.pane:
+                if q.view.doc is d:
+                    q.view.redraw()
+            if path not in self.set["recent"]:
+                self.set["recent"] = [path] + self.set["recent"][:23]
+            if then:
+                then()
+        d.save_job(path, done)
+
+    def _message(self, text, more=""):
+        m = QMessageBox(self)
+        m.setWindowTitle(APP_NAME)
+        m.setText(text)
+        m.setInformativeText(more)
+        m.exec()
+
+    def _remember(self, d):
+        for q in (self.pane[self.active], self.pane[1 - self.active]):
+            if q.view.doc is d and d.ready:
+                st = q.view.state()
+                break
+        else:
+            st = self.pane[0].view.states.get(d.id) or self.pane[1].view.states.get(d.id)
+        if st:
+            pos = self.set["positions"]
+            pos.pop(d.path, None)
+            pos[d.path] = dict(st, back=[])
+            while len(pos) > 400:
+                del pos[next(iter(pos))]
+
+    def _save_soon(self):
+        if not self._closing and hasattr(self, "_save_later"):
+            self._save_later.start()
+
+    def save_state(self):
+        for d in self.docs:
+            self._remember(d)
+        self._keep_sizes()
+        s = self.set
+        s["open"] = [d.path for d in self.docs]
+        s["active"] = self.docs.index(self.doc) if self.doc in self.docs else 0
+        s["geometry"] = bytes(self.saveGeometry().toBase64()).decode()
+        s["speech_rate"] = getattr(getattr(self, "reader", None), "rate", s["speech_rate"])
+        s.save()
+
+    def restore_session(self):
+        ps = [p for p in self.set["open"] if os.path.isfile(p)]
+        a = self.set["open"][self.set["active"]] if self.set["active"] < len(self.set["open"]) else None
+        if ps:
+            self.open_files(ps, activate=False, quiet=True)
+            self.activate(next((d for d in self.docs if d.path == a), self.docs[0]))
+            if self.split_on() and self.pane[1].view.doc is None:
+                self.set_split(self.set["split"])
+        self._docs_changed()
+
+    def closeEvent(self, e):
+        self._commit()
+        dirty = [d for d in self.docs if d.dirty]
+        if dirty and not getattr(self, "_force", False):
+            if len(dirty) == 1:
+                r = self._ask_save(dirty[0])
+            else:
+                m = QMessageBox(self)
+                m.setWindowTitle(APP_NAME)
+                m.setText("Save your changes to %d PDFs?" % len(dirty))
+                m.setInformativeText(", ".join(d.name for d in dirty[:6]) + ("\u2026" if len(dirty) > 6 else ""))
+                a = m.addButton("Save all", QMessageBox.ButtonRole.AcceptRole)
+                b = m.addButton("Don't save", QMessageBox.ButtonRole.DestructiveRole)
+                m.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+                m.exec()
+                r = True if m.clickedButton() is a else False if m.clickedButton() is b else None
+            if r is None:
+                return e.ignore()
+            if r:
+                left = list(dirty)
+
+                def nxt():
+                    if left:
+                        self.save(left.pop(0), then=nxt)
+                    else:
+                        self._force = True
+                        self.close()
+                nxt()
+                return e.ignore()
+        self.save_state()
+        self._closing = True
+        self._poll.stop()
+        self._save_later.stop()
+        if getattr(self, "reader", None):
+            self.reader.stop()
+        if self._ocr:
+            self._ocr.cancel()
+        for d in self.docs:
+            d.close()
+        self.eng.shutdown()
+        e.accept()
+
+    # ---------------------------------------------------------------- files that change on disk
+    def _check_files(self):
+        for d in {q.view.doc for q in self.pane if q.view.doc}:
+            if not d.ready or not d.file_changed():
+                continue
+            now = d._stat()
+            if getattr(d, "_seen", None) != now or now[1] == 0:      # still being written
+                d._seen = now
+                continue
+            if d.dirty:
+                if not self.banner.isVisible():
+                    self.show_banner("\u201c%s\u201d was changed by another program, and you have markup that is not saved." % d.name,
+                                     ("Load the new file", lambda d=d: d.refresh()), ("Keep mine", lambda d=d: setattr(d, "stamp", d._stat())))
+            else:
+                d.refresh()
+                self.toast.say("The file changed on disk, so it was loaded again.")
+
+    def show_banner(self, text, *buttons):
+        while self.banner_btns.count():
+            self.banner_btns.takeAt(0).widget().deleteLater()
+        self.banner_text.setText(text)
+        for n, fn in buttons:
+            b = QPushButton(n)
+            b.clicked.connect(lambda _=False, fn=fn: (self.banner.hide(), fn()))
+            self.banner_btns.addWidget(b)
+        self.banner.show()
+
+    def _offer_recovery(self, d, r):
+        self.show_banner("PaperGlide closed unexpectedly last time. Unsaved markup for \u201c%s\u201d was kept." % d.name,
+                         ("Bring it back", lambda: d.restore(r)), ("Discard", d.clear_recovery))
+
+    # ================================================================ panels
+    def show_panel(self, k, on=True):
+        side = self.where[k]
+        st = getattr(self, side)
+        self._keep_sizes()
+        if on:
+            st.setCurrentWidget(self.panels[k])
+            st.setVisible(True)
+            self.set[side] = k
+            p = self.panels[k]
+            if k not in ("snapshot", "search") and p.doc is not self.doc:
+                p.set_document(self.doc)
+            elif k == "figures":
+                p.fill()
+            if self.doc and self.doc.ready:
+                self._page_changed(self.active)
+        elif self.set[side] == k or st.currentWidget() is self.panels[k]:
+            st.setVisible(False)
+            self.set[side] = ""
+            self.panels[k].doc = None
+            if k == "search":
+                for q in self.pane:
+                    q.view.set_search(None)
+        for n, b in self.side_btn.items():
+            b.setChecked(self.set[self.where[n]] == n)
+        for n in ("contents", "thumbs", "figures", "notes"):
+            if "p_" + n in getattr(self, "acts", {}):
+                self.acts["p_" + n].setChecked(self.set[self.where[n]] == n)
+        if k == "search" and on:
+            self.panels[k].box.setFocus()
+            self.panels[k].box.selectAll()
+        QTimer.singleShot(0, self._sizes)
+        self._save_soon()
+
+    # ================================================================ tools
+    def tool_clicked(self, k):
+        if not self.doc or not self.doc.ready:
+            return
+        s = self.set
+        if k == "image":
+            return self.sign()
+        if k == "snap":
+            k = {"text": "snap", "rect": "snaprect", "page": "snappage"}[s["snap"]]
+        elif k == "underline":
+            k = s["markup"]
+        if k in MARKS and self.view.has_selection() and self.tool == "select":
+            return self.view.mark_selection(k, s["colors"]["highlight" if k == "highlight" else "line"])      # act on what is selected
+        self.set_tool(k)
+        if k == "snap" and self.view.has_selection():
+            self._selected(self.active)
+
+    def set_tool(self, k):
+        self._commit()
+        self.tool = k
+        group = {"snaprect": "snap", "snappage": "snap", "squiggly": "underline", "strike": "underline", "note": "text", "erase": "pen",
+                 **{x: "pen" for x in SHAPES}}.get(k, k)
+        for n, b in self.tool_btn.items():
+            b.setChecked(n == group)
+        for q in self.pane:
+            q.view.set_tool(k)
+        self.selbar.hide()
+        self._options(k, group)
+
+    def _options(self, k, group):
+        while self.opt.count():
+            w = self.opt.takeAt(0).widget()
+            if w:
+                w.hide()
+                w.deleteLater()
+        th, c = self.set["theme"], self.set["colors"]
+
+        def modes(items, on):
+            f = QFrame(objectName="seg")
+            f.setFixedHeight(37)
+            l = QHBoxLayout(f)
+            l.setContentsMargins(3, 3, 3, 3)
+            l.setSpacing(2)
+            for key, ic, tip in items:
+                b = tool_button(ic, tip, th, True, 31, "segb", 18)
+                b.setChecked(key == k)
+                b.clicked.connect(lambda _=False, key=key: on(key))
+                l.addWidget(b)
+            self.opt.addWidget(f)
+
+        def colors(key):
+            sw = Swatches()
+            sw.set(c[key])
+            sw.picked.connect(lambda v: c.__setitem__(key, v))
+            self.opt.addWidget(sw)
+
+        def note(t):
+            self.opt.addWidget(QLabel(t, objectName="soft"))
+        if group == "snap":
+            modes([("snap", "snap", "Follow the text"), ("snaprect", "snaprect", "Rectangle"), ("snappage", "snappage", "Whole page")],
+                  lambda x: (self.set.__setitem__("snap", {"snap": "text", "snaprect": "rect", "snappage": "page"}[x]), self.set_tool(x)))
+            note({"snap": "Select from any word to any other word, equations included.", "snaprect": "Drag a rectangle around anything.",
+                  "snappage": "Click a page."}[k])
+        elif group == "highlight":
+            colors("highlight")
+            note("Drag over words to highlight them.")
+        elif group == "underline":
+            modes([("underline", "ul", "Underline"), ("strike", "strike", "Strike through"), ("squiggly", "squig", "Wavy underline")],
+                  lambda x: (self.set.__setitem__("markup", x), self.set_tool(x)))
+            colors("line")
+        elif group == "text":
+            modes([("text", "text", "Text on the page"), ("note", "note", "Sticky note (N)")], self.set_tool)
+            colors("text" if k == "text" else "note")
+            if k == "text":
+                self.opt.addWidget(self._slider("Size", 7, 48, self.set["text_size"], 1, lambda v: self.set.__setitem__("text_size", v)))
+        elif group == "pen":
+            modes([("pen", "pen", "Pen"), ("rect", "rect", "Box"), ("ellipse", "ellipse", "Ellipse"), ("line", "line", "Line"), ("arrow", "arrow", "Arrow"),
+                   ("erase", "erase", "Eraser (E)")], self.set_tool)
+            if k != "erase":
+                colors("pen" if k == "pen" else "line")
+                self.opt.addWidget(self._slider("Thickness", .5, 12, self.set["pen_width"], 2, lambda v: self.set.__setitem__("pen_width", v)))
+            else:
+                note("Click or drag over drawings and markup to remove them.")
+        elif k == "image":
+            note("Click on the page to place it. Then drag to move it, or drag a corner to resize it.")
+        elif k in ("scale", "measure"):
+            modes([("scale", "ruler", "Set the scale from a scale bar"), ("measure", "line", "Measure a distance")], self.set_tool)
+            note("Draw a line along the scale bar. Hold Shift for a straight line." if k == "scale" else self._measure_note())
+            for n, fn in (("Copy results", self.copy_measures), ("Clear", self.clear_measures)):
+                b = QPushButton(n)
+                b.clicked.connect(fn)
+                self.opt.addWidget(b)
+        elif k == "graph":
+            note("Drag a rectangle around the whole graph, axis numbers included.")
+        elif k == "table":
+            note("Drag a rectangle around the table.")
+        self.opt.addStretch(1)
+        if k != "select":
+            b = QPushButton("Done")
+            b.setToolTip("Back to selecting (Esc)")
+            b.clicked.connect(lambda: self.set_tool("select"))
+            self.opt.addWidget(b)
+        self.options.setVisible(k != "select")
+
+    def _slider(self, name, lo, hi, val, per, fn):
+        w = QWidget()
+        l = QHBoxLayout(w)
+        l.setContentsMargins(8, 0, 0, 0)
+        l.addWidget(QLabel(name, objectName="soft"))
+        s = QSlider(Qt.Orientation.Horizontal)
+        s.setAccessibleName(name)
+        s.setRange(int(lo * per), int(hi * per))
+        s.setValue(int(val * per))
+        s.setFixedWidth(120)
+        t = QLabel("%g" % val)
+        t.setFixedWidth(30)
+        s.valueChanged.connect(lambda v: (fn(v / per), t.setText("%g" % (v / per))))
+        l.addWidget(s)
+        l.addWidget(t)
+        return w
+
+    # ================================================================ selecting
+    def _selected(self, k):
+        v = self.pane[k].view
+        self.active = k if self.split_on() else 0
+        if not v.has_selection():
+            return self.selbar.hide()
+        if v.tool == "snap":
+            v.selected_shape(lambda sh: self._snap(v.doc, sh))
+            v.selected_text(lambda t: self.panels["snapshot"].text.setPlainText(t))
+            self.show_panel("snapshot")
+            return
+        self._place_selbar()
+
+    def _place_selbar(self):
+        v = self.view
+        s = v.ordered()
+        pt = v.doc.texts.get(s[1][0]) if s else None
+        q = v.selection_on(s[1][0], pt) if pt else None
+        r = textlayout.sel_rects(pt, *q) if q else []
+        if not r:
+            return self.selbar.hide()
+        b = v.screen_rect(s[1][0], r[-1])
+        self.selbar.setParent(v.viewport())
+        self.selbar.adjustSize()
+        w, h = self.selbar.width(), self.selbar.height()
+        x = max(6, min(b.right() - w * .6, v.viewport().width() - w - 6))
+        y = b.bottom() + 10
+        if y + h > v.viewport().height() - 4:
+            y = max(6, min(b.top() - h - 10, v.viewport().height() - h - 64))
+        self.selbar.move(int(x), int(y))
+        self.selbar.show()
+        self.selbar.raise_()
+
+    def selection_action(self, k):
+        v, c = self.view, self.set["colors"]
+        if k == "copy":
+            self.copy_text()
+        elif k == "lines":
+            v.selected_text(lambda t: (QGuiApplication.clipboard().setText(t), self.toast.say("Text copied with its line breaks.")), join=False)
+        elif k == "image":
+            self.copy_selection_image()
+        elif k == "save":
+            v.selected_shape(lambda sh: self._snap(v.doc, sh, then=self.save_image))
+        elif k in MARKS:
+            v.mark_selection(k, c["highlight" if k == "highlight" else "line"])
+        elif k == "note":
+            n = len(v.doc.annots)
+            v.mark_selection("highlight", c["highlight"])
+            QTimer.singleShot(0, lambda: v.pick(v.doc.annots[-1]["id"]) if len(v.doc.annots) > n else None)
+            QTimer.singleShot(30, lambda: self.abar.edit.setFocus())
+        elif k == "speak":
+            s = v.ordered()
+            self.read_aloud(s[0][0], s[0][1])
+        elif k in ("find", "web"):
+            def go(t):
+                t = " ".join(t.split())[:200]
+                if k == "web":
+                    QDesktopServices.openUrl(QUrl("https://www.google.com/search?q=" + urllib.parse.quote(t)))
+                else:
+                    self.panels["search"].box.setText(t)
+                    self.find("all")
+            v.selected_text(go)
+        self.selbar.hide()
+
+    def copy_text(self):
+        w = QApplication.focusWidget()
+        if isinstance(w, QLineEdit) or hasattr(w, "toPlainText"):
+            return w.copy()
+        v = self.view
+        if v.has_selection():
+            v.selected_text(lambda t: (QGuiApplication.clipboard().setText(t), self.toast.say("Text copied.", 1400)))
+        elif v.active_annot and self.doc.get(v.active_annot):
+            a = self.doc.get(v.active_annot)
+            t = a.get("quote") or a.get("text") or a.get("note")
+            if t:
+                QGuiApplication.clipboard().setText(t)
+                self.toast.say("Text copied.", 1400)
+
+    def copy_selection_image(self):
+        v = self.view
+        if v.has_selection():
+            v.selected_shape(lambda sh: self._snap(v.doc, sh, then=self.copy_image))
+
+    # ---------------------------------------------------------------- pictures
+    def _snap(self, doc, shape, then=None):
+        """Remember an area [(page, rect, holes)] and draw it."""
+        if shape:
+            self.shape, self.shape_doc = shape, doc
+            self._make_snapshot(then)
+
+    def compose(self, doc, shape, dpi, clear):
+        """Function for the engine: the exact area as one picture."""
+        did = doc.id
+        w = max(r[2] - r[0] for _, r, _ in shape)
+        h = sum(r[3] - r[1] for _, r, _ in shape)
+        k = min(dpi / 72, (160e6 / (w * h)) ** .5, 30000 / max(w, h))
+
+        def work(e, j):
+            parts = []
+            for page, r, holes in shape:
+                im = e.render(did, page, k, r, transparent=clear, annots=False)
+                if holes:
+                    q = QPainter(im)
+                    q.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+                    for a in holes:
+                        q.fillRect(QRectF((a[0] - r[0]) * k, (a[1] - r[1]) * k, (a[2] - a[0]) * k, (a[3] - a[1]) * k).toAlignedRect(),
+                                   QColor(255, 255, 255, 0 if clear else 255))
+                    q.end()
+                parts.append(im)
+            out = parts[0]
+            if len(parts) > 1:
+                gap = int(4 * k)
+                out = QImage(max(p.width() for p in parts), sum(p.height() for p in parts) + gap * (len(parts) - 1), parts[0].format())
+                out.fill(QColor(255, 255, 255, 0 if clear else 255))
+                q = QPainter(out)
+                y = 0
+                for p in parts:
+                    q.drawImage(0, y, p)
+                    y += p.height() + gap
+                q.end()
+            m = round(k * 72 / .0254)
+            out.setDotsPerMeterX(m)
+            out.setDotsPerMeterY(m)
+            return out
+        return work
+
+    def _make_snapshot(self, then=None):
+        if not self.shape or self.shape_doc not in self.docs:
+            return
+        p = self.panels["snapshot"]
+        s = self.set
+
+        def done(j):
+            if j.error:
+                return self.toast.say("The picture could not be made: %s" % j.error)
+            self.snap_img = im = j.result
+            t = p.text.toPlainText()
+            p.show_result(im, t, "%d \u00d7 %d pixels at %d dpi" % (im.width(), im.height(), round(im.dotsPerMeterX() * .0254)))
+            if then:
+                then()
+        self.eng.submit(self.compose(self.shape_doc, self.shape, s["dpi"], s["bg"] == "clear"), E.P_VISIBLE, done)
+
+    def to_clipboard(self, im):
+        m = QMimeData()
+        m.setImageData(im)
+        m.setData("image/png", QByteArray(dialogs.png_bytes(im)))
+        QGuiApplication.clipboard().setMimeData(m)
+
+    def copy_image(self):
+        if self.snap_img is not None:
+            self.to_clipboard(self.snap_img)
+            self.toast.say("Image copied: %d \u00d7 %d pixels." % (self.snap_img.width(), self.snap_img.height()), 1800)
+
+    def save_image(self, path=None):
+        if not self.shape:
+            return
+        ext = {"png": "png", "tiff": "tif", "pdf": "pdf"}
+        f = self.set["fmt"]
+        flt = {"png": "PNG picture (*.png)", "tiff": "TIFF picture (*.tif *.tiff)", "pdf": "PDF, sharp at any size (*.pdf)"}
+        if path is None:
+            name = "%s p%d.%s" % (self.shape_doc.name, self.shape[0][0] + 1, ext[f])
+            path, sel = QFileDialog.getSaveFileName(self, "Save image", os.path.join(self._dir(), name), ";;".join(flt.values()), flt[f])
+            if not path:
+                return
+            if not os.path.splitext(path)[1]:
+                path += "." + ext[next((k for k, v in flt.items() if v == sel), f)]
+        self.set["last_dir"] = os.path.dirname(path)
+        self._save_shape(self.shape_doc, self.shape, path, lambda err: self.toast.say("Could not save the image: %s" % err if err else "Image saved."))
+
+    def _save_shape(self, doc, shape, path, done, dpi=None):
+        if path.lower().endswith(".pdf"):
+            src, pw = doc.work, doc.password
+            pg = shape[0][0]
+            blocks = [(r, h) for p, r, h in shape if p == pg]
+            job = lambda e, j: saver.vector_crop(src, path, pg, blocks, pw)
+        else:
+            make = self.compose(doc, shape, dpi or self.set["dpi"], self.set["bg"] == "clear")
+
+            def job(e, j):
+                im = make(e, j)
+                if not im.save(path):
+                    raise OSError("the picture could not be written")
+        self.eng.submit(job, E.P_VISIBLE, lambda j: done(j.error))
+
+    def _rect(self, tool, page, r):
+        d = self.sender().doc if isinstance(self.sender(), PageView) else self.doc
+        rect_ = r
+        if tool == "snaprect":
+            self.panels["snapshot"].text.setPlainText("")
+            self.show_panel("snapshot")
+
+            def text(tx):
+                pt = tx[page]
+                r_page, r = rect_, tx[page].rect_in(rect_)
+                idx = [i for i in range(len(pt.chars)) if pt.box[i][2] > pt.box[i][0] and r[0] <= (pt.box[i][0] + pt.box[i][2]) / 2 <= r[2]
+                       and r[1] <= (pt.box[i][1] + pt.box[i][3]) / 2 <= r[3]]
+                out = []
+                for ln in textlayout.lines_of(pt):
+                    q = [i for i in idx if ln.a <= i < ln.b]
+                    if q:
+                        out.append(textlayout.clean_text(pt, q[0], q[-1] + 1))
+                self.panels["snapshot"].text.setPlainText("\n".join(out))
+                self._snap(d, [(page, r_page, [])])
+            self.view.with_texts([page], text)
+        elif tool == "table":
+            def go(tx):
+                rows = textlayout.table(tx[page], r)
+                if not rows:
+                    return self.toast.say("No text was found in this area. For a scanned page, use Tools \u203a Recognize Text first.")
+                dialogs.TableDialog(self, rows, self._dir()).exec()
+                self.set_tool("select")
+            self.view.with_texts([page], go)
+        elif tool == "graph":
+            k = min(4.0, 2200 / max(r[2] - r[0], r[3] - r[1]))
+
+            def got(j):
+                if j.result is not None:
+                    self.graph = dialogs.GraphDialog(self, j.result, self.set["theme"], self._dir())
+                    self.set_tool("select")
+                    self.graph.open()
+            self.eng.submit(lambda e, j: e.render(d.id, page, k, r, annots=False), E.P_VISIBLE, got)
+
+    # ---------------------------------------------------------------- measuring
+    def _line(self, tool, page, a, b):
+        import math
+        d = self.sender().doc if isinstance(self.sender(), PageView) else self.doc
+        if tool == "scale":
+            g = dialogs.ScaleDialog(self, self._scale_text)
+            if g.exec():
+                self.apply_scale(d, page, a, b, g.value, g.unit, g.all.isChecked())
+        else:
+            d.measures.append(dict(page=page, a=a, b=b))
+            self._options("measure", "measure")
+            self.view.viewport().update()
+
+    def apply_scale(self, d, page, a, b, value, unit, everywhere=False):
+        import math
+        self._scale_text = "%g %s" % (value, unit)
+        if everywhere:
+            d.measure.clear()
+        d.measure["all" if everywhere else page] = (math.dist(a, b) / value, unit)
+        self.set_tool("measure")
+
+    def _values(self):
+        import math
+        d = self.doc
+        out = []
+        for m in d.measures:
+            sc = d.measure.get(m["page"]) or d.measure.get("all")
+            L = math.dist(m["a"], m["b"])
+            out.append((m["page"] + 1, L / sc[0] if sc else L / 72 * 25.4, sc[1] if sc else "mm on the page"))
+        return out
+
+    def _measure_note(self):
+        v = self._values() if self.doc else []
+        same = [x for x in v if x[2] == v[-1][2]] if v else []
+        if not v:
+            return "Draw a line across a particle." if self.doc and self.doc.measure else "Set the scale first, then draw lines across particles."
+        q = [x[1] for x in same]
+        mean = sum(q) / len(q)
+        sd = (sum((x - mean) ** 2 for x in q) / (len(q) - 1)) ** .5 if len(q) > 1 else 0
+        return "%d measured: average %.4g %s" % (len(q), mean, same[0][2]) + (", standard deviation %.3g" % sd if len(q) > 1 else "")
+
+    def copy_measures(self):
+        v = self._values() if self.doc else []
+        if v:
+            QGuiApplication.clipboard().setText("page\tlength\tunit\n" + "\n".join("%d\t%.6g\t%s" % x for x in v))
+            self.toast.say("%d measurements copied. Paste them into Excel." % len(v))
+
+    def clear_measures(self):
+        if self.doc:
+            self.doc.measures.clear()
+            self.view.viewport().update()
+            if self.tool in ("measure", "scale"):
+                self._options(self.tool, self.tool)
+
+    # ---------------------------------------------------------------- signature
+    def sign(self):
+        g = dialogs.SignDialog(self, self.set)
+        if g.exec() and g.result_png:
+            self.place_image(g.result_png)
+        else:
+            self.set_tool(self.tool if self.tool != "image" else "select")
+
+    def place_image(self, png):
+        im = QImage.fromData(png)
+        for q in self.pane:
+            q.view.pending_image = (png, im.height() / max(1, im.width()))
+        self.set_tool("image")
+
+    # ---------------------------------------------------------------- one piece of markup
+    def _annot_picked(self, k, aid):
+        v = self.pane[k].view
+        if k != self.active:
+            return
+        a = v.doc.get(aid) if aid and v.doc else None
+        if not a or v.tool != "select" or (v.drag and v.drag[0] == "move" and v.drag[4]):
+            if self.abar.isVisible():
+                self.abar.flush()
+                self.abar.hide()
+            return
+        if v.drag and v.drag[4]:
+            return
+        self.abar.setParent(v.viewport())
+        self.abar.load(v.doc.get(aid))
+        b = v.screen_rect(a["page"], paint.bounds(a))
+        w, h = self.abar.width(), self.abar.height()
+        x = max(6, min(b.center().x() - w / 2, v.viewport().width() - w - 6))
+        y = b.bottom() + 12
+        if y + h > v.viewport().height() - 6:
+            y = b.top() - h - 12
+        if y < 6:
+            y = max(6, min(v.viewport().height() - h - 6, b.bottom() + 12))
+        self.abar.move(int(x), int(y))
+        self.abar.show()
+        self.abar.raise_()
+
+    def _note_edited(self, t):
+        if self.doc and self.doc.get(self.abar.aid):
+            self.doc.modify(self.abar.aid, note=t)
+
+    def _go_note(self, aid):
+        a = self.doc.get(aid)
+        if a:
+            self.view.show_rect(a["page"], paint.bounds(a))
+            self.view.pick(aid)
+
+    # ================================================================ menus on the page and tabs
+    def _view_menu(self, k, pos):
+        self.focus_pane(k)
+        v = self.view
+        if not self.doc or not self.doc.ready:
+            return
+        m = QMenu(self)
+        h = v.to_page(QPointF(pos))
+        a = v._annot_at(h) if v.on_page(h) else None
+        if v.has_selection():
+            for key, n in (("copy", "Copy Text"), ("image", "Copy as Image"), ("save", "Save as Image\u2026"), (None, None), ("highlight", "Highlight"),
+                           ("underline", "Underline"), ("strike", "Strike Through"), ("note", "Highlight and Add a Note"), (None, None), ("speak", "Read Aloud from Here"),
+                           ("find", "Find in All Open PDFs"), ("web", "Search the Web")):
+                m.addSeparator() if key is None else m.addAction(n, lambda key=key: self.selection_action(key))
+        elif a:
+            m.addAction("Edit" if a["kind"] == "text" else "Color and Note", lambda: v.edit_text(a, h) if a["kind"] == "text" else v.pick(a["id"]))
+            m.addAction("Delete", lambda: self.doc.remove(a["id"]))
+        else:
+            m.addAction("Copy This Page as Image", lambda: self._snap(self.doc, [(h[0], (0, 0, *map(float, self.doc.sizes[h[0]])), [])], self.copy_image))
+            m.addAction("Fit One Column", lambda: v.fit_column(h[1]))
+            fig = next((f for f in self.doc.index.figures if f[2] == h[0] and f[3][0] <= h[1] <= f[3][2] and f[3][1] <= h[2] <= f[3][3]), None)
+            if fig:
+                g = dict(name="%s %s" % fig[:2], page=fig[2], rect=tuple(fig[3]), px=fig[5])
+                m.addAction("Copy %s as Image" % g["name"], lambda: self.copy_figure(g))
+            m.addSeparator()
+            m.addAction("Back to Where You Were", v.go_back).setEnabled(bool(v.back))
+            m.addAction("Go to Top", lambda: v.jump(0, 0))
+        m.exec(v.mapToGlobal(pos))
+
+    def _tab_menu(self, pos):
+        i = self.tabs.tabAt(pos)
+        if i >= 0:
+            self.doc_menu(self._doc_id(self.tabs.tabData(i)), self.tabs.mapToGlobal(pos))
+
+    def doc_menu(self, d, at):
+        m = QMenu(self)
+        m.addAction("Open in Split View", lambda: self.open_split(d))
+        g = m.addMenu("Group")
+        for n in self.set["group_order"]:
+            x = g.addAction(n, lambda n=n: self.set_group([d], n))
+            x.setCheckable(True)
+            x.setChecked(d.group == n)
+        if self.set["group_order"]:
+            g.addSeparator()
+        g.addAction("New Group\u2026", lambda: self.new_group([d]))
+        if d.group:
+            g.addAction("Remove from \u201c%s\u201d" % d.group, lambda: self.set_group([d], ""))
+        m.addSeparator()
+        m.addAction("Copy File Path", lambda: QGuiApplication.clipboard().setText(d.path))
+        m.addAction("Show File in Folder", lambda: self.reveal(d))
+        m.addSeparator()
+        m.addAction("Close", lambda: self.close_doc(d))
+        m.addAction("Close the Others", lambda: [self.close_doc(x) for x in list(self.docs) if x is not d])
+        m.exec(at)
+
+    def open_split(self, d):
+        if not self.split_on():
+            self.set_split(self.set["split_default"])
+        self.activate(d, 1 - self.active)
+        self.focus_pane(1 - self.active)
+
+    # ---------------------------------------------------------------- groups
+    def new_group(self, docs, name=None):
+        if name is None:
+            name, ok = QInputDialog.getText(self, "New group", "Name of the group:")
+            if not ok:
+                return
+        name = name.strip()
+        if name:
+            if name not in self.set["group_order"]:
+                self.set["group_order"].append(name)
+            self.set["groups"].setdefault(name, [])
+            self.set_group(docs, name)
+
+    def set_group(self, docs, name):
+        for d in docs:
+            for g in self.set["groups"].values():
+                if d.path in g:
+                    g.remove(d.path)
+            d.group = name
+            if name:
+                self.set["groups"].setdefault(name, []).append(d.path)
+        self.side.fill()
+        self._save_soon()
+        if name and self.set["tabs"] == "top":
+            self.toast.say("Added to \u201c%s\u201d. Reopen it any time with File \u203a Open Group." % name)
+
+    def group_menu(self, g, at):
+        m = QMenu(self)
+        m.addAction("Rename\u2026", lambda: self.rename_group(g))
+        m.addAction("Close These PDFs (the group is kept)", lambda: [self.close_doc(d) for d in list(self.docs) if d.group == g])
+        m.addAction("Delete the Group (the PDFs stay)", lambda: self.delete_group(g))
+        m.exec(at)
+
+    def rename_group(self, g, name=None):
+        if name is None:
+            name, ok = QInputDialog.getText(self, "Rename group", "Name of the group:", text=g)
+            if not ok:
+                return
+        name = name.strip()
+        s = self.set
+        if name and name != g and name not in s["groups"]:
+            s["groups"][name] = s["groups"].pop(g, [])
+            s["group_order"][s["group_order"].index(g)] = name
+            for d in self.docs:
+                if d.group == g:
+                    d.group = name
+            self.side.fill()
+            self._save_soon()
+
+    def delete_group(self, g):
+        self.set["groups"].pop(g, None)
+        self.set["group_order"].remove(g)
+        for d in self.docs:
+            if d.group == g:
+                d.group = ""
+        self.side.fill()
+        self._save_soon()
+
+    def _groups_menu(self):
+        m = self.m_groups
+        m.clear()
+        for g in self.set["group_order"]:
+            n = len(self.set["groups"].get(g, []))
+            m.addAction("%s  (%d)" % (g, n), lambda g=g: self.open_files(self.set["groups"].get(g, []), g))
+        if not self.set["group_order"]:
+            m.addAction("Right-click a tab to make a group").setEnabled(False)
+
+    def _recent_menu(self):
+        self.m_recent.clear()
+        for p in [p for p in self.set["recent"] if os.path.exists(p)][:15]:
+            self.m_recent.addAction(os.path.basename(p), lambda p=p: self.open_files([p]))
+        self.m_recent.addSeparator()
+        self.m_recent.addAction("Clear List", lambda: self.set.__setitem__("recent", []))
+
+    # ================================================================ finding
+    def find(self, scope):
+        p = self.panels["search"]
+        p.set_scope(scope)
+        self.show_panel("search")
+        if p.box.text():
+            p.start()
+
+    @staticmethod
+    def pattern(q, case=False, whole=False):
+        """Finds words also when a line break or a hyphen splits them."""
+        lig = {"f": "(?:f|\ufb00)"}
+        out = []
+        for w in q.split():
+            s = ""
+            i = 0
+            while i < len(w):
+                for a, b in (("ffi", "\ufb03"), ("ffl", "\ufb04"), ("ff", "\ufb00"), ("fi", "\ufb01"), ("fl", "\ufb02")):
+                    if w[i:i + len(a)].lower() == a:
+                        s += "(?:%s|%s)" % (a, b)
+                        i += len(a)
+                        break
+                else:
+                    c = w[i]
+                    s += "['\u2019\u2018]" if c in "'\u2019" else '["\u201c\u201d]' if c == '"' else "[-\u2010\u2011\u2012\u2013\u2212\ufffe\u0002]" if c == "-" else re.escape(c)
+                    i += 1
+                if i < len(w) and w[i - 1].isalpha() and w[i].isalpha():
+                    s += "(?:[-\u00ad\ufffe\u0002](?:\r?\n)?)?"
+            out.append(s)
+        rx = r"[\s\ufffd]+".join(out)
+        if whole:
+            rx = r"(?<!\w)" + rx + r"(?!\w)"
+        return re.compile(rx, 0 if case else re.I)
+
+    def search(self, q, everywhere, case, whole):
+        for j in self._search_jobs:
+            j.cancel()
+        self._search_jobs = []
+        p = self.panels["search"]
+        if len(q) < 2:
+            p.info.setText("")
+            for q_ in self.pane:
+                q_.view.set_search(None)
+            return
+        rx = self.pattern(q, case, whole)
+        for x in self.pane:
+            x.view.set_search(rx)
+        docs = [d for d in ([self.doc] + [d for d in self.docs if d is not self.doc] if everywhere else [self.doc]) if d and d.ready]
+        total = sum(d.n for d in docs)
+        st = dict(pages=0, hits=0, docs=0)
+
+        def snip(text, m):
+            a, b = m.span()
+            f = lambda s: html.escape(re.sub(r"(?:-\r?\n|[\ufffe\u0002](?:\r?\n)?)(?=[a-z])", "", s).replace("\r", "").replace("\n", " ").replace("\ufffe", "-").replace("\x02", "-"))
+            l, r = text[max(0, a - 42):a], text[b:b + 60]
+            l = l[l.find(" ") + 1:] if a > 42 and " " in l else l
+            r = r[:r.rfind(" ")] if len(r) == 60 and " " in r else r
+            return "%s<span style='background:%s;color:#1b2430'>%s</span>%s" % (f(l), "#ffe27a", f(text[a:b]), f(r))
+
+        def done(j, d, last):
+            for page, hits in j.result or []:
+                if st["hits"] < 1000:
+                    p.add(d, page, hits[:200])
+                st["hits"] += len(hits)
+            st["pages"] += j.count
+            n = st["hits"]
+            t = "Nothing found" if not n else "1 match found" if n == 1 else "%d matches found" % n + (", the first 1000 are listed" if n > 1000 else "")
+            p.info.setText(t if st["pages"] >= total else t + ", still looking\u2026")
+            if st["pages"] >= total and not n and any(d.ready and d.texts and all(not x.text.strip() for x in d.texts.values()) for d in docs):
+                p.info.setText("Nothing found. This looks like a scan: use Tools \u203a Recognize Text first.")
+        p.info.setText("Looking\u2026")
+        for d in docs:
+            for a in range(0, d.n, 10):
+                rng = range(a, min(d.n, a + 10))
+
+                def work(e, j, d=d, rng=rng):
+                    out = []
+                    for i in rng:
+                        if j.cancelled:
+                            return None
+                        t = e.plain_text(d.id, i)
+                        hits = [(k, 0, snip(t, m)) for k, m in enumerate(rx.finditer(t))]
+                        if hits:
+                            out.append((i, hits))
+                    return out
+                j = _CountJob(work, len(rng))
+                j.done = lambda j, d=d, rng=rng: done(j, d, rng)
+                self._search_jobs.append(j)
+                self._submit(j, E.P_TEXT + 1)
+
+    def _submit(self, job, prio):
+        import heapq
+        with self.eng._cv:
+            heapq.heappush(self.eng._heap, (prio, next(self.eng._count), job))
+            self.eng._cv.notify()
+
+    def _go_hit(self, did, page, nth, _b):
+        d = self._doc_id(did)
+        if d is None:
+            return
+        self.activate(d)
+        self.view.show_hit(page, nth)
+
+    def goto_page(self):
+        h = self.pane[self.active].head
+        h.page.setFocus()
+        h.page.selectAll()
+
+    # ================================================================ research tools
+    def copy_figure(self, f):
+        d = self.doc
+        dpi = self.fig_dpi(f)
+        self.eng.submit(self.compose(d, [(f["page"], f["rect"], [])], dpi, False), E.P_VISIBLE,
+                        lambda j: (self.to_clipboard(j.result), self.toast.say("%s copied: %d \u00d7 %d pixels." % (f["name"], j.result.width(), j.result.height()))) if j.result else None)
+
+    def fig_dpi(self, f):
+        """A photo is saved at its own resolution; drawings at the chosen one."""
+        return max(150, min(2400, f["px"])) if f.get("px") else self.set["dpi"]
+
+    def save_figures(self, figs, where=None):
+        if not figs:
+            return
+        d = self.doc
+        if where is None:
+            if len(figs) == 1:
+                where, _ = QFileDialog.getSaveFileName(self, "Save image", os.path.join(self._dir(), "%s %s.png" % (d.name, figs[0]["name"])),
+                                                       "PNG picture (*.png);;TIFF picture (*.tif);;PDF, sharp at any size (*.pdf)")
+            else:
+                where = QFileDialog.getExistingDirectory(self, "Choose a folder for %d images" % len(figs), self._dir())
+        if not where:
+            return
+        self.set["last_dir"] = where if os.path.isdir(where) else os.path.dirname(where)
+        left = [len(figs), 0]
+
+        def done(err):
+            left[0] -= 1
+            left[1] += bool(err)
+            if not left[0]:
+                self.toast.say("%d could not be saved." % left[1] if left[1] else "%d image%s saved." % (len(figs), "s" if len(figs) > 1 else ""))
+        for f in figs:
+            p = os.path.join(where, re.sub(r'[\\/:*?"<>|]', " ", "%s %s.png" % (d.name, f["name"]))) if os.path.isdir(where) else where
+            self._save_shape(d, [(f["page"], f["rect"], [])], p, done, self.fig_dpi(f))
+
+    def export_notes(self, kind, path=None):
+        d = self.doc
+        if not d or not d.annots:
+            return self.toast.say("There are no notes in this PDF yet.")
+        self._commit()
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Export notes", os.path.join(self._dir(), d.name + " notes." + kind),
+                                                  "Word document (*.docx)" if kind == "docx" else "Markdown (*.md)")
+        if path:
+            try:
+                getattr(export, "docx" if kind == "docx" else "markdown")(d, path, d.title)
+                self.toast.say("Notes exported.")
+            except OSError as ex:
+                self._message("The notes could not be saved.", str(ex))
+
+    def cite(self):
+        d = self.doc
+        if d and d.ready:
+            bib = analysis.bibtex_offline(d.meta, d.index.doi, d.title)
+            dialogs.CiteDialog(self, bib, d.index.doi, self.fetch_bibtex).exec()
+
+    def fetch_bibtex(self, doi, done):
+        from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+        self._net = self._net or QNetworkAccessManager(self)
+        r = QNetworkRequest(QUrl("https://doi.org/" + urllib.parse.quote(doi, safe="/().;:-_")))
+        r.setRawHeader(b"Accept", b"application/x-bibtex")
+        r.setTransferTimeout(12000)
+        r.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
+        rep = self._net.get(r)
+
+        def fin():
+            t = bytes(rep.readAll()).decode("utf-8", "replace").strip()
+            ok = rep.error() == QNetworkReply.NetworkError.NoError and t.startswith("@")
+            if ok and t.count("\n") < 2:
+                t = re.sub(r",\s*(?=\w+\s*=\s*[{\"\w])", ",\n  ", t)
+            done(t if ok else "", "" if ok else rep.errorString() if rep.error() != QNetworkReply.NetworkError.NoError else "no citation was returned")
+            rep.deleteLater()
+        rep.finished.connect(fin)
+
+    def open_link(self, u):
+        q = QUrl(u)
+        if q.scheme().lower() in ("http", "https", "mailto"):
+            QDesktopServices.openUrl(q)
+        else:
+            self.toast.say("For your safety, only web and email links are opened.")
+
+    def read_aloud(self, page=None, char=0):
+        from .speech import Reader
+        r = getattr(self, "reader", None)
+        if r is not None and r.on and page is None:
+            return r.stop()
+        if r is not None:
+            r.stop()
+        self.reader = r = Reader(self.view, self.set["speech_rate"])
+        r.message.connect(lambda m: self.toast.say(m, 5000))
+        r.stateChanged.connect(self._reading)
+        r.start(page, char)
+
+    def _reading(self, on):
+        if not on:
+            if getattr(self, "_reading_on", False):
+                self._reading_on = False
+                self.set_tool(self.tool)
+            return
+        self._reading_on = True
+        self._options("select", "")
+        while self.opt.count():
+            w = self.opt.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        b = tool_button("pause", "Pause or continue", self.set["theme"], size=34)
+        b.clicked.connect(self.reader.pause)
+        self.opt.addWidget(b)
+        self.opt.addWidget(self._slider("Speed", -1, 1, self.set["speech_rate"], 10, lambda v: (self.set.__setitem__("speech_rate", v), self.reader.set_rate(v))))
+        self.opt.addWidget(QLabel("Reading aloud", objectName="soft"))
+        self.opt.addStretch()
+        b = QPushButton("Stop")
+        b.clicked.connect(self.reader.stop)
+        self.opt.addWidget(b)
+        self.options.show()
+
+    def run_ocr(self, pages=None):
+        d = self.doc
+        if not d or not d.ready or self._ocr:
+            return
+        if not ocr.available():
+            return self._message("Text recognition needs one more package.", "Open Help \u203a Python Packages and install rapidocr-onnxruntime. The installed version of PaperGlide has it built in.")
+        if pages is None:
+            m = QMessageBox(self)
+            m.setWindowTitle("Recognize text")
+            m.setText("Make scanned pages searchable and copyable.")
+            m.setInformativeText("This runs on your computer; nothing is sent anywhere. It takes about a second or more for each page. Printed English and Latin letters work best. "
+                                 "Save the PDF afterwards to keep the text.")
+            a = m.addButton("All %d pages" % d.n, QMessageBox.ButtonRole.AcceptRole)
+            b = m.addButton("Only this page", QMessageBox.ButtonRole.ActionRole)
+            m.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            m.exec()
+            c = m.clickedButton()
+            if c not in (a, b):
+                return
+            pages = [self.view.current()] if c is b else range(d.n)
+        self._ocr = o = ocr.Recognizer(d, pages, self)
+        g = QProgressDialog("Recognizing text\u2026", "Stop", 0, len(o.pages), self)
+        g.setWindowTitle(APP_NAME)
+        g.setMinimumDuration(0)
+        g.setAutoClose(False)
+        g.setAutoReset(False)
+        g.setValue(0)
+        o.progress.connect(lambda k, n: g.setValue(k))
+
+        def fin(err):
+            self._ocr = None
+            g.reset()
+            g.deleteLater()
+            for q in self.pane:
+                q.view.viewport().update()
+                if q.view.doc is d:
+                    q.view.request()
+            self.toast.say("Text recognition stopped: %s" % err if err else "The text can now be selected and searched. Save the PDF to keep it.", 5000)
+        o.finished.connect(fin)
+        g.canceled.connect(o.cancel)
+
+    # ================================================================ pages
+    def reorder(self, order):
+        d = self.doc
+        if d and d.ready:
+            self._commit()
+            n = d.n - len(order)
+            d.reorder(order, lambda err: self.toast.say("The pages could not be changed: %s" % err if err else
+                                                         ("%d page%s deleted. " % (n, "s" if n > 1 else "") if n > 0 else "Pages changed. ") + "Undo with Ctrl+Z."))
+
+    def insert_pdf(self, at, path=None):
+        d = self.doc
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "Insert pages from", self._dir(), "PDF files (*.pdf)")
+        if not path or not d:
+            return
+        import pikepdf
+        import tempfile
+        fd, tmp = tempfile.mkstemp(suffix=".pdf", prefix="insert-", dir=folder())
+        os.close(fd)
+
+        def fin(err):
+            if err:
+                return self.toast.say("The pages could not be inserted: %s" % err)
+            fd2, out = tempfile.mkstemp(suffix=".pdf", prefix="pages-", dir=folder())
+            os.close(fd2)
+
+            def work(e, j):
+                with pikepdf.open(tmp) as a, pikepdf.open(path) as b:
+                    n = len(a.pages)
+                    if hasattr(a, "add_pages_from"):
+                        a.add_pages_from(b)                      # keeps form fields working
+                    else:
+                        a.pages.extend(b.pages)
+                    for k in range(len(a.pages) - n):
+                        p = a.pages[n + k]
+                        del a.pages[n + k]
+                        a.pages.insert(at + k, p)
+                    a.save(out)
+                os.unlink(tmp)
+
+            def done(j):
+                if j.error:
+                    return self.toast.say("The pages could not be inserted. The other PDF may be protected.")
+                d._temps.append(out)
+                st = (d.work, d.annots, d.touched)
+
+                def go(w, a=None, t=None):
+                    d.work = w
+                    d._reload_from(w, a, t)
+                d._undo = []
+                d._push(lambda: go(out), lambda: go(*st))
+                self.toast.say("Pages inserted. Undo with Ctrl+Z.")
+            self.eng.submit(work, E.P_VISIBLE, done)
+        d.save_job(tmp, fin, order=[(i, 0) for i in range(d.n)])
+
+    def extract_pages(self, rows, path=None):
+        d = self.doc
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Save pages", os.path.join(self._dir(), "%s p%d.pdf" % (d.name, rows[0] + 1)), "PDF files (*.pdf)")
+        if path and os.path.normcase(os.path.abspath(path)) != os.path.normcase(d.path):
+            d.save_job(path, lambda err: self.toast.say("The pages could not be saved: %s" % err if err else "Pages saved."), order=[(i, 0) for i in rows])
+
+    # ================================================================ print, drop, help
+    def print_doc(self):
+        d = self.doc
+        if not d or not d.ready:
+            return
+        from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+        pr = QPrinter(QPrinter.PrinterMode.HighResolution)
+        pr.setDocName(d.name)
+        pr.setFromTo(1, d.n)
+        g = QPrintDialog(pr, self)
+        g.setOption(QPrintDialog.PrintDialogOption.PrintPageRange, True)
+        g.setOption(QPrintDialog.PrintDialogOption.PrintCurrentPage, True)
+        g.setMinMax(1, d.n)
+        if g.exec():
+            r = g.printRange()
+            if r == QPrintDialog.PrintRange.PageRange:
+                pages = range(max(1, g.fromPage()) - 1, min(d.n, g.toPage()))
+            elif r == QPrintDialog.PrintRange.CurrentPage:
+                pages = [self.view.current()]
+            else:
+                pages = range(d.n)
+            self.print_pages(pr, d, list(pages))
+
+    def print_pages(self, pr, d, pages):
+        self._commit()
+        p = QPainter()
+        if not p.begin(pr):
+            return self._message("The printer could not be used.")
+        g = QProgressDialog("Printing\u2026", "Stop", 0, len(pages), self)
+        g.setMinimumDuration(400)
+        for k, i in enumerate(pages):
+            g.setValue(k)
+            QApplication.processEvents()
+            if g.wasCanceled():
+                break
+            if k:
+                pr.newPage()
+            area = QRectF(pr.pageLayout().paintRectPixels(pr.resolution()))
+            w, h = map(float, d.sizes[i])
+            turn = (w > h) != (area.width() > area.height())
+            aw, ah = (area.height(), area.width()) if turn else (area.width(), area.height())
+            s = min(aw / w, ah / h)
+            im = self.eng.call(lambda e, j: e.render(d.id, i, min(s, 300 / 72)), 120)
+            p.save()
+            if turn:
+                p.translate(area.width(), 0)
+                p.rotate(90)
+            x, y = (aw - w * s) / 2, (ah - h * s) / 2
+            p.drawImage(QRectF(x, y, w * s, h * s), im)
+            for a in d.on_page(i):
+                paint.draw(p, a, x, y, s)
+            p.restore()
+        p.end()
+        g.setValue(len(pages))
+        g.deleteLater()
+
+    def dragEnterEvent(self, e):
+        if any(u.toLocalFile().lower().endswith(".pdf") for u in e.mimeData().urls()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.open_files([u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile().lower().endswith(".pdf")])
+
+    def reveal(self, d=None):
+        d = d or self.doc
+        if not d:
+            return
+        import subprocess
+        try:
+            if sys.platform.startswith("win"):
+                subprocess.Popen('explorer /select,"%s"' % os.path.normpath(d.path))
+            elif MAC:
+                subprocess.Popen(["open", "-R", d.path])
+            else:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(d.path)))
+        except OSError:
+            pass
+
+    def help(self, i=0):
+        from .help_window import HelpWindow
+        if getattr(self, "_help", None) is None:
+            self._help = HelpWindow(self)
+        self._help.show_page(i)
+
+    def packages(self):
+        from .help_window import PackagesWindow
+        PackagesWindow(self).exec()
+
+    def about(self):
+        from .help_window import AboutWindow
+        AboutWindow(self).exec()
+
+    def create_shortcut(self):
+        from .shortcuts import create_shortcut
+        try:
+            self._message("Shortcut created.", create_shortcut())
+        except Exception as ex:
+            self._message("The shortcut could not be created.", str(ex))
+
+    def make_default(self):
+        from .shortcuts import default_help
+        t = default_help()
+        self._message("Make PaperGlide the default PDF reader", t)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if getattr(self, "_pop", None):
+            self._view_popup()
+        self.toast.hide()
+
+
+class _CountJob(E.Job):
+    __slots__ = ("count",)
+
+    def __init__(self, fn, count):
+        super().__init__(fn)
+        self.count = count
+
+
+def asset(name):
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", name)
