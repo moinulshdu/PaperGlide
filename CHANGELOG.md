@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.3.0 (December 2026)
+
+### New
+
+- **Equations are read like a person reads them.** Short ones in full, long ones by what they give, and one that cannot be read safely is announced. No equation is skipped in silence. A button reads the last one slowly, part by part.
+- **Figures:** the caption is read once, after the paragraph that mentions the figure first, panel by panel, and the figure appears meanwhile. Choose whole caption, first sentence, only the number, or nothing.
+- **Continue where you stopped,** jump from section to section, see the time that is left, and let it stop by itself.
+- **Highlight while listening,** and correct a word of the sentence you just heard.
+- **Quick Listen:** only the abstract, the figure captions and the conclusions.
+- **Listening List:** several papers one after the other.
+- **All Notes as One Table:** highlights and notes of all open PDFs in one Excel or CSV file.
+- **Compare Two Versions** of a PDF, word by word.
+- **Go Back to an Earlier Version** in the Help menu.
+
+### Fixed
+
+- Two equations below each other were mixed, and some lost their number.
+- Captions stopped after a formula, and a line that starts with "Fig. 4" inside a paragraph was taken for a caption.
+- Page headers and the text at the side of a page were part of a figure's picture.
+- Paragraphs on pages with many small letters were taken for headings, and sentences were cut at the end of such pages.
+
+## 1.2.0 (December 2026)
+
+### New
+
+- **Word libraries.** Choose a folder of papers, and PaperGlide lists the terms that it is not sure how to say, the most used first. Listen, correct them as text, tick them, and save them as a library that Read Aloud uses at once.
+- Libraries are shared as a `.pgwords` file that opens with a double-click, or as Excel or CSV. Published ones are listed inside PaperGlide.
+- A first Chemistry library with 257 terms comes with PaperGlide.
+- "Say it like this" understands a word written as it sounds, such as LANG-myoor.
+
+### Fixed
+
+- In PDFs that store every letter with size 1 (many journals do), a copied equation was cut, words were split, and Read Aloud paused at the end of every line.
+- Symbols from the special fonts of some publishers, such as Δ, θ and brackets, were taken for other signs.
+- Read Aloud: "and/or", "core/shell", "CsPbX3", "Cd(oleate)2", concentrations in square brackets such as [L], "nJ" and "2D" are said correctly, longer equations are read, and longer paragraphs next to a reference list are no longer taken for headings.
+- Read Aloud no longer reads journal names, page numbers, web addresses and download notes at the edges and sides of a page, or "Reprinted with permission" lines under figures. A sentence goes on over the page break without a stop.
+
 ## 1.1.0 (December 2026)
 
 ### New

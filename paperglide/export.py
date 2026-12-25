@@ -27,6 +27,23 @@ def _rows(doc):
         yield a["page"] + 1, KIND[a["kind"]], (a.get("quote") or (a.get("text") if a["kind"] == "text" else "") or "").strip(), (a.get("note") or "").strip(), a["color"]
 
 
+def table(docs):
+    """One table with the notes of several PDFs: [(sheet name, rows)]."""
+    out = [["Paper", "File", "Page", "Kind", "Marked text", "Your note", "Color", "Section", "DOI"]]
+    count = [["Paper", "File", "Highlights and notes"]]
+    names = {"#ffd23f": "yellow", "#8fdba3": "green", "#8cc6f5": "light blue", "#f59ec0": "pink", "#c2410c": "orange red", "#1d5fb4": "blue", "#0b5f66": "teal", "#1b2430": "black"}
+    for d in docs:
+        heads, n = sorted((r[2], r[3], r[1]) for r in d.contents()), 0
+        for pg, kind, quote, note, color in _rows(d):
+            if not quote and not note:
+                continue
+            sec = next((t for p, y, t in reversed(heads) if p < pg - 1), "")
+            out.append([d.title, d.name + ".pdf", pg, kind, quote, note, names.get(color.lower(), color), sec, d.index.doi or ""])
+            n += 1
+        count.append([d.title, d.name + ".pdf", n])
+    return [("Notes", out), ("Papers", count)]
+
+
 def docx(doc, path, title):
     run = lambda t, pr="": "<w:r>%s%s</w:r>" % ("<w:rPr>%s</w:rPr>" % pr if pr else "",
                                                "<w:br/>".join('<w:t xml:space="preserve">%s</w:t>' % escape("".join(c for c in x if c >= " ")) for x in t.split("\n")))

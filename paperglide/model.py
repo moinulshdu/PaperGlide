@@ -127,7 +127,7 @@ class Document(QObject):
     def title(self):
         t = (self.meta.get("Title") or "").strip()
         bad = not t or len(t) < 6 or t.lower().endswith((".doc", ".docx", ".dvi", ".tex", ".pdf", ".indd", ".qxd", ".ps")) or \
-            t.lower().startswith(("microsoft word", "untitled", "doi:", "pii:"))
+            t.lower().startswith(("microsoft word", "untitled", "(anonymous)", "anonymous", "doi:", "pii:"))
         return (self.index.title or self.name) if bad else t
 
     def _stat(self):

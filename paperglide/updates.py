@@ -52,6 +52,42 @@ def read(body, how=None):
     v = str(d.get("tag_name", "")).lstrip("vV")
     if not number(v) or number(v) <= number(__version__) or d.get("draft") or d.get("prerelease"):
         return None
+    return _release(d, v, how)
+
+
+ALL = "https://api.github.com/repos/%s/releases?per_page=40" % REPO
+
+
+def versions(body, how=None):
+    """Every published version, the newest first; the ones without a file for this computer are left out when it was installed."""
+    out = []
+    for d in json.loads(body):
+        v = str(d.get("tag_name", "")).lstrip("vV")
+        if number(v) and not d.get("draft") and not d.get("prerelease"):
+            r = _release(d, v, how)
+            r["date"] = str(d.get("published_at") or "")[:10]
+            if r["url"] or r["how"] == "source":
+                out.append(r)
+    return sorted(out, key=lambda r: number(r["version"]), reverse=True)
+
+
+def for_older(path):
+    """Settings that an earlier version understands. What it does not know was copied before, and comes back with the next update."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            s = json.load(fh)
+        r = s.get("read", {})
+        r["equations"] = "skip" if r.get("equations") == "announce" else "words"
+        r["captions"] = r.get("captions") not in (False, "none")
+        s.pop("version", None)
+        s["skip_version"] = __version__                # it does not offer this version again by itself
+        from .settings import write_atomic
+        write_atomic(path, json.dumps(s, indent=1))
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _release(d, v, how=None):
     how = how or kind()
     end = {"windows": "-Windows-Setup.exe", "mac": "-macOS-%s.dmg" % ("AppleSilicon" if how == "mac" and _apple_chip() else "Intel"), "appimage": "-Linux-x86_64.AppImage", "deb": "-Linux-amd64.deb"}.get(how)
     a = next((q for q in d.get("assets", []) if end and q.get("name", "").endswith(end) and q.get("browser_download_url", "").startswith(FROM)), None)
@@ -158,3 +194,18 @@ def _prepare_mac(path):
     s = _script(WAIT % os.getpid() + "rm -rf %s\nif mv %s %s && mv %s %s; then rm -rf %s; rm -f %s; else [ -d %s ] || mv %s %s; fi\nrm -f \"$0\"\nopen %s\n"
                 % (q(old), q(app), q(old), q(new), q(app), q(old), q(path), q(app), q(old), q(app), q(app)))
     return lambda: _spawn(["/bin/sh", s])
+
+
+# ------------------------------------------------------------------ word libraries: files in the folder "libraries" of the repository
+LIBRARIES = "https://api.github.com/repos/%s/contents/libraries" % REPO
+_RAW = "https://raw.githubusercontent.com/%s/" % REPO
+
+
+def libraries(body):
+    """[(address, name)] of the .pgwords files; only files of our own repository."""
+    out = []
+    for q in json.loads(body):
+        u, n = q.get("download_url") or "", q.get("name") or ""
+        if n.lower().endswith(".pgwords") and u.startswith(_RAW) and 0 < int(q.get("size") or 0) < 8 << 20:
+            out.append((u, n[:-8]))
+    return out[:60]

@@ -31,13 +31,20 @@ macOS 15 or newer is needed. The installers are not signed with a paid certifica
 - **Jump and come back.** Click "Fig. 2" or "Eq. (3)" to go there, or point at it for a preview. **Back to page …** returns to the exact spot.
 - **Markup:** highlight, underline, strike through, text, notes, pen, shapes, signatures and forms, saved as standard PDF annotations.
 - **Many PDFs:** tabs at the top, left or right, named groups, and search in all open PDFs.
-- **Read Aloud for science.** A natural voice that skips citation numbers, says abbreviations in full, and reads units, formulas and equations in words. Save a paper as an MP3 for your phone.
+- **Read Aloud for science.** A natural voice that skips citation numbers, says abbreviations in full, and reads units, formulas and equations in words. Long equations are described, figures appear while their captions are read, and a paper goes on where you stopped. Save a paper as an MP3 for your phone.
+- **Quick listen and listening list.** Hear only abstract, captions and conclusions, or several papers in a row.
+- **Word libraries.** Let it look through your papers for the terms it is not sure of, correct them by ear, and share the list as one small file.
 - **Contents for every PDF:** make your own sections and bookmarks and save them in the file.
 - **Graph reader:** axes and curves are read automatically, you correct what is wrong, and the data goes to Excel.
 - **Research tools:** figure and equation list, measuring from a scale bar, table copy, notes to Word, BibTeX.
+- **Compare two versions** of a PDF word by word, and collect the notes of many papers in one Excel table.
 - **Comfort:** night and sepia colors, updates from the Help menu, text recognition for scans, and everything is as you left it next time.
 
 ![Read Aloud follows the text and skips the citation numbers](docs/screenshots/read-aloud.png)
+
+![The terms of your papers, to listen to and correct](docs/screenshots/terms.png)
+
+![Two versions of a PDF compared word by word](docs/screenshots/compare.png)
 
 ![The graph reader with three curves](docs/screenshots/graph.png)
 

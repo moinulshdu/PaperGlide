@@ -6,6 +6,15 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 P = {
+    'secprev': '<path d="M19 6l-6 6 6 6M12.500 6l-6 6 6 6M4 6v12"/>',
+    'secnext': '<path d="M5 6l6 6-6 6M11.500 6l6 6-6 6M20 6v12"/>',
+    'moon': '<path d="M19 14.500A8 8 0 019.500 5 8 8 0 1019 14.500z"/>',
+    'sum': '<path d="M17 7V5H6l6.500 7L6 19h11v-2"/>',
+    'queue': '<path d="M4 6h11M4 11h11M4 16h6M14 14v7l6-3.500z"/>',
+    'compare': '<rect x="3" y="4" width="7.500" height="16" rx="1.500"/><rect x="13.500" y="4" width="7.500" height="16" rx="1.500"/><path d="M5.500 9h2.500M16 9h2.500M16 13h2.500"/>',
+    'play': '<path d="M8 5l11 7-11 7z"/>',
+    'share': '<path d="M12 15V4M8 8l4-4 4 4M5 12v7a1 1 0 001 1h12a1 1 0 001-1v-7"/>',
+    'words': '<path d="M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3zM5 17a3 3 0 013-3h11M9 8h6"/>',
     'panel': '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
     'grid': '<rect x="4" y="4" width="6" height="7" rx="1.5"/><rect x="14" y="4" width="6" height="7" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/>',
     'fig': '<path d="M4 4v16h16M7 15l4-5 3 3 5-7"/>',

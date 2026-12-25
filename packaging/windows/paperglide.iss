@@ -1,7 +1,7 @@
 ; Inno Setup recipe: makes PaperGlide-<version>-Windows-Setup.exe from dist\PaperGlide
 ; Usage: ISCC /DAppVersion=1.0.0 packaging\windows\paperglide.iss
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.3.0"
 #endif
 
 [Setup]
@@ -53,6 +53,11 @@ Root: HKA; Subkey: "Software\Classes\PaperGlide.pdf\shell\open\command"; ValueTy
 Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "PaperGlide.pdf"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\Applications\PaperGlide.exe\shell\open\command"; ValueType: string; ValueData: """{app}\PaperGlide.exe"" ""%1"""; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Applications\PaperGlide.exe\SupportedTypes"; ValueType: string; ValueName: ".pdf"; ValueData: ""
+; word libraries open with a double-click
+Root: HKA; Subkey: "Software\Classes\.pgwords"; ValueType: string; ValueData: "PaperGlide.pgwords"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\PaperGlide.pgwords"; ValueType: string; ValueData: "PaperGlide word library"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\PaperGlide.pgwords\DefaultIcon"; ValueType: string; ValueData: "{app}\PaperGlide.exe,0"
+Root: HKA; Subkey: "Software\Classes\PaperGlide.pgwords\shell\open\command"; ValueType: string; ValueData: """{app}\PaperGlide.exe"" ""%1"""
 Root: HKA; Subkey: "Software\PaperGlide\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "PaperGlide"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\PaperGlide\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Fast, clean PDF reader"
 Root: HKA; Subkey: "Software\PaperGlide\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "PaperGlide.pdf"

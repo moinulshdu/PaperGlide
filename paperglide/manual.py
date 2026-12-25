@@ -117,28 +117,76 @@ Tools › Recognize Text makes scanned pages searchable. It runs on your compute
 
 - Tools › Read Aloud reads from the page you are on. To start at a word, select it and choose Read aloud from here.
 - It reads like a scientist: citation numbers are skipped, abbreviations are said in full as the paper defines them ("NCs" becomes "nanocrystals"), units, formulas and symbols become words, and equations are read from their layout.
-- The buttons go to the previous sentence, pause, go to the next one and stop. Space also pauses.
+- The buttons, from the left: previous section, previous sentence, pause, next sentence, next section, stop. Space also pauses.
+- **Highlighter icon** (Ctrl+Shift+H): highlights the sentence you just heard, and reading goes on. Press again to remove it.
+- **Person icon:** choose the wrong word of this sentence and type how it is said.
+- **Sum icon:** reads the last equation slowly and exactly, part by part.
+- **Moon icon:** stops after this section, or in 15, 30 or 60 minutes.
+- Next to the settings you see the time left in this section and in the whole paper.
+- Each paper remembers where you stopped listening. Press Read Aloud again and choose **Continue there**.
 - Choose a voice by its name: 20 American and 8 British ones. Heart is the standard one. Set the speed next to it.
-- The settings icon chooses what is read: citations, abbreviations, formulas, figure captions, equations and the reference list.
+- **Equations:** short ones are read in full. Of long ones you hear what they give ("Equation 4 gives theta, the total fractional occupancy"), and an equation that cannot be read safely is announced. No equation is skipped in silence.
+- **Figures:** the caption is read once, after the paragraph that mentions the figure first, panel by panel. The figure appears in the corner meanwhile. The picture itself is not described.
+- The settings icon chooses what is read: citations, abbreviations, formulas, equations, figures and tables, and the reference list.
+- **Quick Listen** in the Tools menu reads only the abstract, the figure captions and the conclusions.
+- **Listening List** in the Tools menu reads several papers one after the other.
 - **Abbreviations and Your Own Words** lists what was found in the paper. Correct it, or add your own. Or select a word and choose **Say it like this**. Your words are kept for every paper.
+- **Word Libraries** hold the pronunciations of a whole field. See the next section.
 - **Save as Audio** makes an MP3 file with a chapter for each section. Send it to your phone and listen anywhere.
 
 The voice runs on your computer and needs no internet.
 
-## 18. Your own contents and bookmarks
+## 18. Word libraries
+
+A word library is a list that tells Read Aloud how to say the terms of a field. Open it with Tools › Word Libraries. "Chemistry" comes with PaperGlide; its terms were not checked by ear yet.
+
+**Make your own**
+
+1. Choose Tools › Find Terms in My Papers and pick a folder of PDFs from your field. Ordinary PDFs are fine. PaperGlide lists only the terms that it is not sure of, the most used first, with the sentence they come from. Reference lists are left out.
+2. Listen (Space). If it is wrong, change the text in "Say it like". Then tick it (Enter), or skip it (Delete).
+3. Click **Save library** and give it a name. Read Aloud uses it at once, also for the plural.
+
+You can stop at any time and go on later with **Go on with the last check**.
+
+**How to write a sound**
+
+- Write it as it sounds, with a hyphen between the parts and the loud part in capitals: LANG-myoor, ZWIT-er-eye-ON-ik, NIK-tide.
+- Useful letters: ay (day), ee (see), igh or eye (high), oh (go), oo (moon), ow (cow), oy (boy), uh (about), ah (father), aw (law), er (paper), zh (vision).
+- Ordinary words work too: for CsPbX3 write "cesium lead halide".
+- If you know phonetic letters, write them between slashes: /ˈlæŋmjʊər/.
+
+**Share it**
+
+- The share icon saves a .pgwords file. Anyone with PaperGlide opens it with a double-click. It holds only the terms and their sounds, never your papers or sentences.
+- It can also be saved as an Excel or CSV file, edited there, and brought back with the folder icon.
+- **Look for new ones** shows the libraries that are published in PaperGlide's place on GitHub.
+
+**Which one wins?** Your own words first, then what the paper itself says about its abbreviations, then the libraries from top to bottom.
+
+## 19. Your own contents and bookmarks
 
 - Click the pen at the top of the Contents panel. Double-click a title to rename it; the icons add, delete, move and change the level.
 - Select words on the page and choose **Add to contents** in the ⋯ menu to make a section or a subsection.
 - Ctrl+B adds a bookmark at the place you are reading.
 - **Save contents in the PDF** keeps them in the file, so other PDF readers show them too.
 
-## 19. Citations
+## 20. Citations
 
 Tools › Copy Citation makes a BibTeX entry. Look up online asks doi.org for the complete one.
 
-## 20. Updates
+## 21. All notes in one table
+
+File › All Notes as One Table collects the highlights and notes of all open PDFs in one Excel or CSV file, with the paper, page, section, marked text and your note. This helps with a literature review.
+
+## 22. Compare two versions of a PDF
+
+Tools › Compare Two Versions shows two PDFs side by side. Changed words are yellow, added words green and removed words red. The arrows (F4 and Shift+F4) go from change to change, and the table icon saves the list for Excel. Only words are compared, not pictures.
+
+## 23. Updates
 
 Help › Check for Updates looks on GitHub for a newer version, shows what is new and installs it after you agree. It looks only when you click, unless you choose once a week. Your PDFs, tabs and settings stay.
+
+**Going back:** Help › Go Back to an Earlier Version lists every published version. Choose one, and PaperGlide downloads it and starts again with it. Your PDFs, settings and words stay. Things that the earlier version does not know, such as word libraries, come back with the next update.
 """),
 
     ("Quick Start", """
@@ -183,7 +231,8 @@ On macOS, use Command (⌘) for Ctrl.
 - **V** select, **S** snapshot, **H** highlight, **U** underline, **T** text, **N** note, **P** pen, **E** eraser, **G** signature
 - **Ctrl+C** copy text, **Ctrl+Shift+C** copy as image
 - **Ctrl+F** find, **Ctrl+Shift+F** find in all open PDFs, **F3** next (⌘G on macOS)
-- **Ctrl+M** measure (⇧⌘M on macOS), **Ctrl+Shift+R** read aloud, **Space** pause
+- **Ctrl+M** measure (⇧⌘M on macOS), **Ctrl+Shift+R** read aloud, **Space** pause, **Ctrl+Shift+H** highlight what you just heard
+- **F4** and **Shift+F4** next and previous change while comparing
 - **Ctrl+B** add a bookmark
 - **Delete** remove the selected markup, **Esc** back to selecting
 """),
@@ -217,7 +266,7 @@ Check that the right loudspeaker or headphones are chosen in the settings of you
 
 ## Read aloud says a word wrongly
 
-Select the word, open the ⋯ menu and choose Say it like this. Type it the way it sounds, for example "zinc blend".
+Select the word, open the ⋯ menu and choose Say it like this. Use ordinary words, or write it as it sounds: LANG-myoor. To correct many words at once, use Tools › Word Libraries.
 
 ## The update did not work on a Mac
 
@@ -240,7 +289,7 @@ Tools › Open Settings Folder has a file named errors.log. Please send it with 
 - Comments, text boxes and stamps made in other programs are shown but cannot be edited, except highlights, underlines, notes, boxes, ellipses and drawings.
 - Contents, figures, tables and equations are found by looking at the page. Unusual layouts can give wrong or missing entries.
 - Copied tables and traced graphs are estimates. Check them before you use the numbers. Bar charts and several black curves that cross need your help.
-- Read Aloud decides from the layout what is a citation, an abbreviation or an equation. Unusual papers can fool it, and very long equations are only named, not read. The voices speak English.
+- Read Aloud decides from the layout what is a citation, an abbreviation or an equation. Unusual papers can fool it, and long equations are described, not read in full. The voices speak English.
 - Measurements are as exact as the scale bar and the line you draw.
 - Text recognition works best with printed English and Latin letters, not handwriting.
 - An image saved as PDF (vector) looks exactly like your selection, but the rest of the page is only hidden, not deleted. Do not use it to hide confidential text.

@@ -12,6 +12,7 @@ from __future__ import annotations
 import collections
 import ctypes as C
 import heapq
+import html
 import itertools
 import os
 import threading
@@ -103,6 +104,32 @@ class Handle:
         except Exception:
             pass
         self.buf = None
+
+
+# ------------------------------------------------------------------ letters
+_M, _NAME, _FLAGS = R.FS_MATRIX(), C.create_string_buffer(200), C.c_int()
+# Symbol fonts of journals (mostly RSC and Elsevier) whose letters stand for other signs
+SYMBOLS = {
+    "AdvPi1": {"D": "\u0394", "4": ">", "m": "\u00b5"}, "AdvPi2": {"y": "\u03b8", "b": "\u03b2", "k": "\u03ba"},
+    "AdvP4C4E74": {"\u00bd": "[", "\x03": "]", "\u00bc": "=", "\u00fe": "+", "\x02": "\u2212", "\u00f0": "(", "\u00de": ")", "\x04": "\u2248"}, "AdvP4C4E46": {"\x02": "(", "\x03": ")", "\x04": "[", "\x05": "]", "X": "\u2211", "P": "\u2211"},
+    "AdvEls-ent4": {"o": "<"}, "AdvEls-ent5": {"c": "\u226b", "Z": "\u2265"}, "AdvEls-ent7": {"E": "\u2248", "B": "\u223c"}}
+_MAYBE = {c for t in SYMBOLS.values() for c in t}
+
+
+def _scale(tp, k):
+    """Many PDFs say "size 1" and enlarge the letters with a matrix."""
+    if not R.FPDFText_GetMatrix(tp, k, C.byref(_M)):
+        return 1.0
+    s = (_M.c * _M.c + _M.d * _M.d) ** .5
+    return s if .01 < s < 1000 else 1.0
+
+
+def _symbols(tp, chars):
+    for k, c in enumerate(chars):
+        if c in _MAYBE and R.FPDFText_GetFontInfo(tp, k, _NAME, 200, C.byref(_FLAGS)):
+            t = SYMBOLS.get(_NAME.value.decode("latin-1").split("+")[-1])
+            if t and c in t:
+                chars[k] = t[c]
 
 
 class PageText:
@@ -293,7 +320,7 @@ class Engine(QObject):
         sizes[sizes < 1] = 612
         meta = {}
         try:
-            meta = {k: v for k, v in h.pdf.get_metadata_dict().items() if v}
+            meta = {k: html.unescape(v) for k, v in h.pdf.get_metadata_dict().items() if v}
         except Exception:
             pass
         return {"pages": n, "sizes": sizes, "meta": meta, "forms": h.has_forms}
@@ -413,8 +440,9 @@ class Engine(QObject):
                     box[k] = l.value, b.value, r.value, t.value
                 if lbox(tp, k, RF):
                     loose[k] = rf.left, rf.bottom, rf.right, rf.top
-                size[k] = fsz(tp, k)
+                size[k] = fsz(tp, k) * _scale(tp, k)
                 bold[k] = fwt(tp, k) >= 600
+            _symbols(tp, chars)
         finally:
             if tp:
                 R.FPDFText_ClosePage(tp)

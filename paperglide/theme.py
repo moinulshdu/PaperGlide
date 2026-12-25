@@ -87,6 +87,8 @@ QMenuBar::item:selected {{ background: {hover}; }}
 QCheckBox {{ spacing: 8px; background: transparent; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1.5px solid {soft}; border-radius: 5px; background: {card}; }}
 QCheckBox::indicator:checked {{ background: #0b5f66; border-color: #0b5f66; image: url({check}); }}
+QListView::indicator {{ width: 16px; height: 16px; border: 1.5px solid {soft}; border-radius: 5px; background: {card}; }}
+QListView::indicator:checked {{ background: #0b5f66; border-color: #0b5f66; image: url({check}); }}
 QCheckBox:focus {{ color: {accent}; }}
 QMenu::indicator:checked {{ background: #0b5f66; border-radius: 4px; image: url({check}); }}
 QSlider::groove:horizontal {{ height: 4px; background: {line}; border-radius: 2px; }}

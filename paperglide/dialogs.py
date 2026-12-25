@@ -508,6 +508,9 @@ class AudioDialog(QDialog):
         form.addRow("Pages", row)
         form.addRow("Voice", QLabel("%s, %s\u00d7" % (voice.NAMES.get(settings["voice"], "Heart"), "%g" % settings["voice_speed"])))
         lay.addLayout(form)
+        self.quick = QCheckBox("Quick listen: only the abstract, the figure captions and the conclusions")
+        self.quick.toggled.connect(lambda on: (self.a.setEnabled(not on), self.b.setEnabled(not on), self._refresh()))
+        lay.addWidget(self.quick)
         self.tell = QLabel(objectName="soft", wordWrap=True)
         lay.addWidget(self.tell)
         self.speed = settings["voice_speed"]
@@ -527,6 +530,8 @@ class AudioDialog(QDialog):
     def _refresh(self):
         a, b = self.range()
         m = max(1, round((b - a) * 4 / self.speed))
+        if self.quick.isChecked():
+            return self.tell.setText("A quick listen is usually 5 to 15 minutes of audio.")
         self.tell.setText("A full page is usually 3 to 6 minutes of audio, so this is roughly %d minutes. Change the voice and speed while Read Aloud is running." % m)
 
     def range(self):

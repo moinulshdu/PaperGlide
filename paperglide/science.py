@@ -11,16 +11,16 @@ import re
 
 import numpy as np
 
-from . import mathspeak
+from . import library, mathspeak
 from . import words as W
-from .analysis import CAPTION, EQNUM, index_page, rows_of  # noqa: F401
+from .analysis import CAPTION, EQNUM, index_page, rows_of, starts_caption  # noqa: F401
 from .textlayout import _AXIS, LIGATURES, body_size, lines_of, stacks_of
 
 SUP0, SUP1, SUB0, SUB1 = "\ue000", "\ue001", "\ue002", "\ue003"
 _SUPCHARS = dict(zip("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼", "0123456789+−="))
 _SUBCHARS = dict(zip("₀₁₂₃₄₅₆₇₈₉₊₋", "0123456789+−"))
-OPTIONS = dict(citations=True, abbreviations=True, equations="words", captions=True, references=False, formulas=True)
-PAUSE = dict(sentence=.32, paragraph=.6, head=.55, equation=.45, caption=.6)
+OPTIONS = dict(citations=True, abbreviations=True, equations="smart", captions="full", references=False, formulas=True)
+PAUSE = dict(sentence=.32, paragraph=.6, head=.55, equation=.45, caption=.6, long=2.0)
 
 # abbreviations with one meaning everywhere; the paper's own definitions come first
 KNOWN = {"XRD": "X-ray diffraction", "PXRD": "powder X-ray diffraction", "SAXS": "small-angle X-ray scattering", "WAXS": "wide-angle X-ray scattering", "XPS": "X-ray photoelectron spectroscopy",
@@ -28,7 +28,7 @@ KNOWN = {"XRD": "X-ray diffraction", "PXRD": "powder X-ray diffraction", "SAXS":
          "TGA": "thermogravimetric analysis", "ITC": "isothermal titration calorimetry", "QD": "quantum dot", "FWHM": "full width at half maximum", "PLQY": "photoluminescence quantum yield", "FTIR": "Fourier-transform infrared",
          "DFT": "density functional theory", "LED": "L E D", "LEDs": "L E Ds", "UV": "U V", "IR": "infrared", "RT": "room temperature", "NMR": "N M R", "RMSD": "root-mean-square deviation", "RMS": "root mean square",
          "AFM": "atomic force microscopy", "STM": "scanning tunneling microscopy", "EXAFS": "extended X-ray absorption fine structure", "HPLC": "high-performance liquid chromatography"}
-_PLAIN = [(r"e\.\s?g\.,?", "for example,"), (r"i\.\s?e\.,?", "that is,"), (r"et al\.?(?!\w)", "and coworkers"), (r"etc\.", "and so on"), (r"cf\.", "compare"), (r"vs\.?(?=\s)", "versus"), (r"ca\.(?=\s)", "about"),
+_PLAIN = [(r"CC[- ]BY(?:-[A-Z]{2})*(?:[- ]?\d\.\d)?", "Creative Commons"), (r"and/or\b", "and or"), (r"core((?:/shell)+)\b", None), (r"core((?:/shell)+)s\b", None), (r"e\.\s?g\.,?", "for example,"), (r"i\.\s?e\.,?", "that is,"), (r"et al\.?(?!\w)", "and coworkers"), (r"etc\.", "and so on"), (r"cf\.", "compare"), (r"vs\.?(?=\s)", "versus"), (r"ca\.(?=\s)", "about"),
           (r"approx\.", "approximately"), (r"resp\.", "respectively"), (r"a\.\s?u\.", "arbitrary units"), (r"w\.\s?r\.\s?t\.", "with respect to"), (r"i\.\s?d\.", "inner diameter"), (r"o\.\s?d\.", "outer diameter"),
           (r"Dr\.", "Doctor"), (r"Prof\.", "Professor"), (r"No\.(?=\s*\d)", "number"), (r"a\.\s?m\.", "A M"), (r"p\.\s?m\.", "P M")]
 _REFS = [(r"(Supplementary\s+|Extended Data\s+)?(Figures?|Figs?\.?|FIGS?\.?)", "Figure"), (r"(Equations?|Eqs?\.?|Eqns?\.?)", "Equation"), (r"(Tables?|TABLES?)", "Table"), (r"(Schemes?)", "Scheme"),
@@ -38,12 +38,14 @@ _NAME = r"(?:(?:de|van|von|der|den|la|le|di|el|al)\s+)?[A-Z][\w'\u2019\u00c0-\u0
 AUTHOR_YEAR = re.compile(r"\s?[(\[](?:(?:see|see also|e\.\s?g\.,?|cf\.|for example,?|reviewed in|and references therein)\s+)*"
                          + _NAME + r"(?:,?\s+(?:et al\.?|(?:and|&)\s+" + _NAME + r")|(?:,\s+" + _NAME + r")*(?:,?\s+(?:and|&)\s+" + _NAME + r")?)?,?\s+" + _YEAR + r"(?:[,;:\s]+[^()\[\]]{0,260}?)?[)\]]")
 BRACKETS = re.compile(r"\s?\[\s*\d{1,3}[a-z]?(?:\s*[,;\u2013\u2212-]\s*\d{1,3}[a-z]?)*\s*\](?:\s*[,\u2013\u2212-]\s*\[\s*\d{1,3}\s*\])*")
+CONC = re.compile(r"\[((?:[A-Z][A-Za-z]{0,3}(?:%s[\da-z]{1,2}%s|%s\d?[+\u2212-]%s|\d)?){1,3})\](?:%s\s*(t|tot|total|b|bound|free|f|0|o|eq)\s*%s)?" % (SUB0, SUB1, SUP0, SUP1, SUB0, SUB1))
+_CONC = {"t": "total", "tot": "total", "total": "total", "b": "bound", "bound": "bound", "free": "free", "f": "free", "0": "initial", "o": "initial", "eq": "equilibrium"}
 PARENS = re.compile(r"\s\(\d{1,3}(?:\s*[,\u2013\u2212-]\s*\d{1,3})*\)(?=\s*[.,;:])")
 REFS_HEAD = re.compile(r"^(?:section\s+)?(?:[\d.]+\s*)?(references|bibliography|literature cited|notes and references|references and notes)\W*$", re.I)
 _NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+"
 _UNIT = "|".join(sorted(map(re.escape, W.UNITS), key=len, reverse=True))
 _U1 = r"(?:%s)(?:%s[\u2212\u2013-]?\d+%s)?" % (_UNIT, SUP0, SUP1)
-UNIT_RUN = re.compile(r"(%s)(?:\s*([/\u00b7\u22c5 \u2009])\s*(%s))?(?:\s*([/\u00b7\u22c5 \u2009])\s*(%s))?(?![A-Za-z\u0370-\u03ff])" % (_U1, _U1, _U1))
+UNIT_RUN = re.compile(r"(%s)(?:\s*([/\u00b7\u22c5 \u2009])\s*(%s))?(?:\s*([/\u00b7\u22c5 \u2009])\s*(%s))?(?![A-Za-z\u0370-\u03ff\ue002])" % (_U1, _U1, _U1))
 QUANTITY = re.compile(r"(?P<pre>[~\u223c\u2248\u2212\u2013+\u00b1-]\s?)?(?P<n>%s)" % _NUM)
 FORMULA = re.compile(r"(?:[A-Z][a-z]?(?:%s\d+%s|\d+)?){2,6}(?![a-z])" % (SUB0, SUB1))
 
@@ -116,10 +118,24 @@ def _long_form(short, before, whole=False):
     return long_ if long_.isupper() or re.match(r"[A-Z][a-z]+(?:-|\s[a-z])", long_) and long_.split()[0] in ("Fourier-transform", "Raman", "Bohr", "Fourier") else long_[0].lower() + long_[1:] if not re.match(r"[A-Z](?:-|[A-Z]|\b)", long_) else long_
 
 
+LEVELS_ = re.compile("[\ue000-\ue003]")
+# what publishers print around the page
+STAMP = re.compile(r"(?:Published (?:on|online)\b|Downloaded (?:by|from|on|via) |View (?:Article|Journal) |This journal is \u00a9|(?:Open Access )?Article (?:Online|licensed under|history)|See https?://pubs\.|Cite (?:This|this)\b.{0,3}:|Read Online\b|ACCESS\s*\|?$|Metrics & More|"
+                   r"This article is licensed|See the Terms and Conditions|Creative Commons |Copyright\b|\u00a9|\(c\) (?:19|20)\d\d|All rights reserved|Authorized licensed use|Contents lists? available|journal homepage|Journal homepage|"
+                   r"(?:Received|Revised|Accepted|Published|Available online)\b[: ].{0,40}\b(?:19|20)\d\d|(?:\*\s*)?(?:E-?mail|Corresponding authors?)\b|\S*\s?To whom correspondence|\S{0,2}\s?Electronic supplementary information|DOI\s*:|doi\.org/|https?://\S+\s*$|"
+                   r"(?:Feature|Research|Review|Original|Full|Regular|Invited)\s+(?:Article|Paper|Letter)s?\s*$|(?:Article|Letter|Communication|Perspective|Review|Paper|Research)\s*$|Permission to make digital or hard copies)", re.I)
+# at the upper or lower edge of a page: journal, year, volume, page numbers, web addresses
+EDGE = re.compile(r"\||\u00a9|https?:|www\.|\bdoi\b|\bISSN\b|\bVol(?:\.|ume)|\bNo\. ?\d|\b(?:19|20)\d\d, ?\d+|\d+ ?\((?:19|20)\d\d\)|^\s*(?:Page )?\d+(?: of \d+)?\s*$|\bet al\.?\s*(?:\d+)?\s*$|^\s*\S+-\d+\s*$", re.I)
+# thanks to other publishers under figures
+CREDIT = re.compile(r"\s*(?:\(?[A-Za-z]\)?(?:\s*(?:,|and|-|\u2013)\s*\(?[A-Za-z]\)?)*\s*[:,.]?\s*)?(?:(?:Adapted|Reprinted|Reproduced)(?: and \w+)?\s+(?:in part )?(?:with|from|under|by)\b|(?:Adapted|Modified|Redrawn|Taken|Used)(?: and \w+)?\s+(?:with permission|from refs?\b))"
+                    r"|\s*(?:Copyright\b|\u00a9)|.*\b(?:with|by) (?:the )?(?:kind )?permission (?:from|of)\b|.*\b(?:adapted|reprinted|reproduced) from refs?\b", re.I)
+
+
 # ------------------------------------------------------------------ the page as marked text
 class _Block:
     def __init__(self, kind):
         self.kind, self.s, self.m, self.idx, self.num = kind, [], [], [], None
+        self.number, self.numidx = "", []
 
     def put(self, c, k):
         c = {"\u0131": "i", "\u00a8": "", "\u00b4": "", "\u0060": "", "\u02c6": "", "\u00b8": "", "\u02dc": "", "\x02": "-", "\ufffe": "-", "\u00ad": "-"}.get(c, c)
@@ -174,7 +190,8 @@ def blocks_of(pt, ix=None, furniture=(), known=None):
     for g, (idx, _, _) in enumerate(stacks_of(pt)):
         ls = [q for q in lines if q.a <= idx[-1] and q.b > idx[0] and any(q.a <= k < q.b for k in idx)]
         words = sum(len(re.findall(r"[A-Za-z]{4,}", "".join(ch[q.a:q.b]))) for q in ls if q.size > .86 * body)
-        if words <= 2:
+        every = sum(len(re.findall(r"[A-Za-z]{4,}", "".join(ch[q.a:q.b]))) for q in ls)
+        if words <= 2 and every <= 5:
             for q in ls:
                 group[q.a] = ("g", g)
     for n, _, r in eqs:
@@ -183,18 +200,34 @@ def blocks_of(pt, ix=None, furniture=(), known=None):
                 group[q.a] = ("e", n)
     caption_end = None
     cur, prev = None, None                       # block, last full-size line
+    capblk = capbox = capline = None             # the caption that is being read, and its place
     for ln in lines:
         t = "".join(LIGATURES.get(c, c) for c in ch[ln.a:ln.b]).strip()
         if not t:
             continue
         n_words = len(re.findall(r"[A-Za-z]{2,}", t))
+        if STAMP.match(t) and not (t[0].islower() and not t.startswith(("http", "doi", "www"))) or ln.y1 - ln.y0 > 2.5 * max(ln.x1 - ln.x0, ln.size) and len(t) > 6 or (ln.x1 < pt.w * .035 or ln.x0 > pt.w * .965):      # stamps and text that runs up the side
+            continue
+        if (ln.y0 < pt.h * .085 or ln.y1 > pt.h * .925) and n_words <= 16 and EDGE.search(t) and not any(
+                q is not ln and abs(q.x0 - ln.x0) < 3 and abs(q.size - ln.size) < .6 and .3 * ln.size < abs(q.y0 - ln.y0) < 1.7 * ln.size for q in lines):    # not a line of a paragraph
+            continue
         if ln.y1 < pt.h * .035 or ln.y0 > pt.h * .965 or (ln.y0 < pt.h * .085 or ln.y1 > pt.h * .925) and (
                 re.sub(r"\d+", "#", t) in furniture or re.fullmatch(r"[\divxlc\s/|\u2013-]+", t)):
             continue
         if ln.a not in group and n_words <= 1 and any(c in _AXIS for c in t) and len(t) < 90 and re.search(r"[=\u2248\u221d\u2264\u2265\u2192]", t) and \
                 (prev is None or ln.y0 > prev.y1 - .3 * body or ln.y1 < prev.y0) and not (cur and cur.kind != "eq" and prev and ln.x0 - prev.x1 < 8 and abs(ln.y1 - prev.y1) < 4):
             group[ln.a] = ("l", round(ln.y1))
-        cap = CAPTION.match(t)
+        near_up = prev if prev is not None and cur is not None and cur.kind == "text" else None
+        cap = starts_caption(t, near_up and (near_up.x0, near_up.y1, near_up.size, cur.text), ln.x0, ln.y0, ln.size)
+        if not cap and capblk is not None and abs(ln.size - caption_size) < .5 and capbox[1] - 3 <= ln.y0 < capbox[3] + .95 * ln.size and ln.y1 > capbox[1] and capbox[0] - 5 <= ln.x0 <= capbox[2] + 9 and (
+                abs(ln.size - body) > .4 or cur is capblk):
+            if cur is not capblk:
+                cur, prev, prev_x1 = capblk, capline, capline.x1
+                cur_size, left = caption_size, capbox[0]
+            group.pop(ln.a, None)
+            more = True
+        else:
+            more = False
         if ln.a in group and not cap:
             idx = [k for k in range(ln.a, ln.b) if pt.box[k, 2] > pt.box[k, 0]]
             if cur is not None and cur.kind == "eq" and (cur.num == group[ln.a] or cur.idx and ln.y0 < max(pt.box[k, 3] for k in cur.idx[-40:]) + .5 * body and ln.a - cur.idx[-1] < 8):
@@ -206,7 +239,7 @@ def blocks_of(pt, ix=None, furniture=(), known=None):
                 cur.num, cur.idx = group[ln.a], idx
                 out.append(cur)
             continue
-        if not cap and any(inside(c[3], ln) for c in caps) and not (cur is not None and cur.kind == "caption" and ln.a - cur.m[-1] < 4 and abs(ln.size - caption_size) < .8):
+        if not cap and not more and any(inside(c[3], ln) for c in caps) and not (cur is not None and cur.kind == "caption" and ln.a - cur.m[-1] < 4 and abs(ln.size - caption_size) < .8):
             continue                               # words in figures and tables
         head = next((h for h in heads if abs(h[3] + 6 - ln.y0) < 3 and (t.startswith(h[1][:8]) or h[1].startswith(t[:8]) or t[:12] in h[1])), None)
         small = ln.size < .86 * (cur_size if cur is not None and cur.kind != "eq" else body)
@@ -221,7 +254,7 @@ def blocks_of(pt, ix=None, furniture=(), known=None):
             continue
         kind = "caption" if cap else "head" if head and ln.size >= .95 * body else "text"
         if kind == "text":
-            if cur is not None and cur.kind == "caption" and abs(ln.size - caption_size) < .8 and 0 <= ln.y0 - prev.y1 + .6 * body < 1.1 * body and ln.x0 < prev.x1:
+            if more or cur is not None and cur.kind == "caption" and abs(ln.size - caption_size) < .8 and 0 <= ln.y0 - prev.y1 + .6 * body < 1.1 * body and ln.x0 < prev.x1:
                 kind = "caption"
             elif ln.size < .82 * body or n_words == 0 and not (cur is not None and cur.kind == "text" and (near or near_line(prev, ln, body))):
                 continue
@@ -237,7 +270,7 @@ def blocks_of(pt, ix=None, furniture=(), known=None):
             cur_size = ln.size
             left = ln.x0
             if cap:
-                caption_size = ln.size
+                caption_size, capblk, capbox = ln.size, cur, [ln.x0, ln.y0, ln.x1, ln.y1]
         elif not same_row:
             if kind == "text" and (ln.y0 < prev.y0 or ln.x0 < left):
                 left = ln.x0
@@ -275,7 +308,57 @@ def blocks_of(pt, ix=None, furniture=(), known=None):
         if last:
             cur.put(SUP1 if last > 0 else SUB1, ln.b - 1)
         prev, prev_x1 = ln, ln.x1
+        if cur is capblk:
+            capbox = [min(capbox[0], ln.x0), min(capbox[1], ln.y0), max(capbox[2], ln.x1), max(capbox[3], ln.y1)]
+            capline = ln
+    out = _numbered(pt, out, lines, group)
     return [b for b in out if b.kind == "eq" or len(re.findall(r"[A-Za-z]{2,}", b.text)) >= (2 if b.kind == "text" else 1)]
+
+
+def _numbered(pt, blocks, lines, group):
+    """One equation for each printed number: "(8a)" and "(8b)" below each other are two."""
+    ch, bx = pt.chars, pt.box
+    nums = []
+    for ln in lines:
+        t = "".join(ch[ln.a:ln.b])
+        m = re.search(r"\(\s*([A-Z]?\d{1,3}(?:\.\d{1,3})?[a-z]?)\s*\)\s*$", t)
+        if not m or not (ln.a in group or EQNUM.fullmatch(t.strip())):
+            continue
+        ks = [k for k in range(ln.a + m.start(), ln.b) if bx[k, 2] > bx[k, 0]]
+        rest = [k for k in range(ln.a, ln.a + m.start()) if bx[k, 2] > bx[k, 0]]
+        if ks and (not rest or bx[ks, 0].min() - bx[rest, 2].max() > 8):
+            nums.append((m.group(1), ks, float(bx[ks, 0].min()), float((bx[ks, 1].min() + bx[ks, 3].max()) / 2), float(bx[ks, 3].max() - bx[ks, 1].min())))
+    if not nums:
+        return blocks
+    out, used = [], set()
+    for b in blocks:
+        if b.kind != "eq" or not b.idx:
+            out.append(b)
+            continue
+        idx = sorted(set(b.idx))
+        y0, y1, x0 = float(bx[idx, 1].min()), float(bx[idx, 3].max()), float(bx[idx, 0].min())
+        mine = [q for q in nums if q[0] not in used and y0 - 3 <= q[3] <= y1 + 3 and q[2] > x0]
+        signs = [k for k in idx if not any(k in q[1] for q in nums)]
+        if not mine or not signs:
+            if signs:
+                b.idx = signs
+                out.append(b)
+            continue
+        have = {}
+        for k in signs:
+            x, y = float(bx[k, 0]), float((bx[k, 1] + bx[k, 3]) / 2)
+            right = [q for q in mine if q[2] > x]
+            if not right:
+                continue
+            col = min(q[2] for q in right)
+            have.setdefault(min((q for q in right if q[2] < col + 25), key=lambda q: abs(q[3] - y))[0], []).append(k)
+        for q in mine:
+            if q[0] in have:
+                used.add(q[0])
+                e = _Block("eq")
+                e.idx, e.number, e.numidx = have[q[0]], q[0], q[1]
+                out.append(e)
+    return out
 
 
 _PREFIX_KEEP = {"well", "self", "non", "high", "low", "long", "short", "two", "three", "one", "size", "time", "room", "ligand", "charge", "band", "single", "wide", "small", "half", "full", "light", "ray"}
@@ -291,12 +374,18 @@ class Reader:
 
     def __init__(self, abbreviations=None, own=None, options=None, furniture=(), known_word=None):
         self.paper = dict(abbreviations or {})
-        self.own = dict(own or {})                  # {"word as printed": "say it like this"}
-        for k in [k for k in self.own if k in self.paper]:
-            self.paper[k] = self.own.pop(k)         # so that "NCs" follows a changed "NC"
+        # own: {"word as printed": "say it like this"}, or all of the listener's words and libraries together
+        self.words = own if isinstance(own, library.Words) else library.Words(own)
+        for k in self.paper:
+            if k in self.words.own.d:
+                self.paper[k] = library.marked(self.words.own.d[k])       # so that "NCs" follows a changed "NC"
         self.opt = dict(OPTIONS, **(options or {}))
         self.furniture = set(furniture)
         self.known_word = known_word or (lambda w: False)
+        self.fetch = None                           # page -> (PageText, index): lets a caption be read where the text first mentions it
+        self.quick = False                          # only abstract, captions and conclusions
+        self.part = "front"
+        self._seen = {}
 
     # ---- one stretch of marked text -> [(spoken, first, last position)]
     def say(self, s, maths=False):
@@ -313,7 +402,7 @@ class Reader:
             c = s[p]
             rest = s[p:]
             prev = s[p - 1] if p else " "
-            start = not (prev.isalnum() or prev in SUP1 + SUB1 or prev in "'\u2019" and p > 1 and s[p - 2].isalnum())
+            start = not (prev.isalnum() or prev in SUP1 + SUB1 or prev in "'\u2019" and p > 1 and (s[p - 2].isalnum() or s[p - 2] in SUP1 + SUB1))
             # ---- your own pronunciation
             m = self._own_word(s, p) if start else None
             if m:
@@ -357,6 +446,21 @@ class Reader:
                         if tail.endswith((self.paper[b].lower(), _plural(self.paper[b]).lower())) or _singular(tail.split(" ")[-1] if tail else "") == _singular(self.paper[b].split(" ")[-1].lower()):
                             p += m.end()
                             continue
+            if c == "\u2019" and "\u2019" in (prev, rest[1:2]) or c == "\u2018" and "\u2018" in (prev, rest[1:2]):       # double quotes made of two single ones
+                p += 1
+                continue
+            if c == "[" and not maths:
+                m = CONC.match(rest)
+                if m:
+                    x = "".join(q[0] for q in self.say(m.group(1), True)).strip()
+                    k = " ".join((_CONC.get((m.group(2) or "").lower(), ""), "concentration of")).strip()
+                    if re.search(r"concentrations?(?:\s+[\w-]+){0,3}\s*$", s[max(0, p - 60):p]) and not m.group(2):
+                        k = ""
+                    elif not re.search(r"\b(?:the|a|an|this|each|free|total|initial|bound|equilibrium)\s*$", s[max(0, p - 14):p]):
+                        k = "the " + k
+                    put(" " + k + " " + x + " ", p, p + m.end() - 1)
+                    p += m.end()
+                    continue
             if start:
                 got = self._references(rest) or self._plain(rest) or self._quantity(s, p) or self._chemical(rest) or self._abbreviation(rest) or self._letter(rest, maths)
                 if got:
@@ -402,10 +506,15 @@ class Reader:
         return out
 
     def _own_word(self, s, p):
-        for k in sorted(self.own, key=len, reverse=True):
-            if k and s.startswith(k, p) and not (k[-1].isalnum() and s[p + len(k):p + len(k) + 1].isalnum()):
-                return self.own[k], p + len(k)
-        return None
+        """The listener's own words, then what this paper says about an abbreviation, then the libraries."""
+        m = self.words.own.at(s, p)
+        if m is None and self.words.said.d:
+            m = self.words.said.at(s, p)
+            if m:
+                t = library.Finder.norm(s[p:m[1]])
+                if t in self.paper or t[-1:] == "s" and t[:-1] in self.paper:
+                    return None
+        return (library.marked(m[0]), m[1]) if m else None
 
     def _bits(self, t):
         """The words of an index: "0" zero, "bulk" bulk, "ij" I J."""
@@ -458,7 +567,7 @@ class Reader:
 
     def _references(self, r):
         for pat, name in _REFS:
-            m = re.match(pat + r"\s*(?P<open>[(\[]?)\s*(?P<n>[A-Z]?\d{1,3}(?:\.\d{1,3})*[a-z]?|[IVX]+\b)(?P<z>[)\]]?)(?:\s*(?P<sub>\([a-z]\)))?", r)
+            m = re.match(pat + r"\s*(?P<open>[(\[]?)\s*(?P<n>[A-Z]?\d{1,3}(?:\.\d{1,3})*(?:[a-z]|[A-Z](?![A-Za-z]))?|[IVX]+\b)(?P<z>[)\]]?)(?:\s*(?P<sub>\([a-z]\)))?", r)
             if m:
                 k = m.end()
                 nums = [m.group("n")]
@@ -488,7 +597,7 @@ class Reader:
         for pat, t in _PLAIN:
             m = re.match(pat, r)
             if m:
-                return t, m.end()
+                return t or m.group(0).replace("/", "-"), m.end()
         m = re.match(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", r)
         if m:
             return "an e-mail address", m.end()
@@ -557,6 +666,9 @@ class Reader:
             nx = re.match(r"\s+([A-Za-z]+)", r[k + q.end() + u.end():])
             noun = nx and not _AFTER_PLURAL.match(nx.group(1)) and not nx.group(1).endswith("ly")      # "3.2 nm particles", but "3.2 nm in size"
             return t + (" " if not hy else "-") + self._units(u, not one and not hy and not noun), k + q.end() + u.end()
+        q = re.match(r"D(?![\w])", r[k:])
+        if q and num in ("0", "1", "2", "3", "4"):     # 2D
+            return W.number(num) + " D", k + 1
         q = re.match(r"([a-z])(?![\w])", r[k:])
         if q:                                          # 3a
             return t + " " + q.group(1).upper(), k + 1
@@ -595,6 +707,9 @@ class Reader:
             if m.group(2)[-1] != "+" and el in W.IDE:
                 return W.IDE[el], m.end()
             return W.ELEMENTS[el] + self._raised("Cd", m.group(2)).rstrip(), m.end()
+        m = re.match(r"([A-Z][a-z]?)\(([a-z]{3,16}(?:ate|ide|ine|thiol))\)(?:%s?\d%s?)?(?![\w(])" % (SUB0, SUB1), r)
+        if m and m.group(1) in W.ELEMENTS:             # Cd(oleate)2
+            return W.ELEMENTS[m.group(1)] + " " + m.group(2), m.end()
         m = FORMULA.match(r)
         if not m:
             return None
@@ -671,7 +786,7 @@ def _roman(x):
 def polish(t):
     t = re.sub(r"[\ue000-\ue003]", "", t)
     t = re.sub(r"\s+", " ", t)
-    t = re.sub(r"\b([Aa])n? (?=([\w-]+))", lambda m: _article(m.group(1), m.group(2), m.group(0)), t)
+    t = re.sub(r"(?<!sub )(?<!anel )(?<!anels )\b([Aa])n? (?=\u2063?([\w-]+))", lambda m: _article(m.group(1), m.group(2), m.group(0)), t)
     t = re.sub(r"\s+([,.;:!?])", r"\1", t)
     t = re.sub(r"([,;:])(?:\s*[,;:])+", r"\1", t)
     t = re.sub(r"[,;:]\s*([.!?])", r"\1", t)
@@ -682,7 +797,7 @@ def polish(t):
 
 def _article(a, nxt, old):
     """"an NC" became "an nanocrystal"."""
-    if len(nxt) == 1 or not nxt[0].isalpha() or old.lower() == "a " and nxt[0].lower() not in "aeiou":
+    if len(nxt) < 2 or not nxt[0].isalpha() or old.lower() == "a " and nxt[0].lower() not in "aeiou":
         return old
     if old.strip().lower() not in ("a", "an") or not nxt[0].isascii():
         return old
@@ -724,33 +839,51 @@ def page_items(reader, pt, ix, following=None, preceding=None, in_references=Fal
 
     following / preceding: (PageText, index) of the neighbouring pages: a sentence that runs
     over the page break is read whole, with the page on which it starts.
+    An item can carry its own page (a caption that is read where the text mentions the figure).
     """
-    bl = _ordered(blocks_of(pt, ix, reader.furniture, reader.known_word), reader.opt)
-    bl = _wanted(bl, ix, reader.opt, in_references)
+    page = ix.page if ix is not None else 0
+    raw = blocks_of(pt, ix, reader.furniture, reader.known_word)
+    bl = _wanted(_ordered(raw, reader.opt), ix, reader.opt, in_references)
     cont = None
     first = next((b for b in bl if b.kind == "text"), None)
-    if preceding is not None and first is not None and _begins_inside(first.text):
+    if preceding is not None and first is not None:
         last = next((b for b in reversed(_ordered(blocks_of(*preceding, reader.furniture, reader.known_word), reader.opt)) if b.kind == "text"), None)
-        if last is not None and not finished(last.text):
+        if last is not None and _goes_on(last.text, first.text):
             cont = first                             # its first sentence was read with the page before
     lasttext = next((b for b in reversed(bl) if b.kind == "text"), None)
     tail = ""
     if following is not None and lasttext is not None and not finished(lasttext.text):
         nx = next((b for b in _ordered(blocks_of(*following, reader.furniture, reader.known_word), reader.opt) if b.kind == "text"), None)
-        if nx is not None and _begins_inside(nx.text):
+        if nx is not None and _goes_on(lasttext.text, nx.text):
             sp = split_sentences(nx.text)
             tail = nx.text[:sp[0][1]] if sp else ""
-    items = []
-    for b in bl:
+    items, done = [], set()
+    first_head = page == 0
+    for n_b, b in enumerate(bl):
         if b.kind == "eq":
-            _equation(reader, pt, b, items)
+            if reader.quick and reader.part not in ("abstract", "conclusions"):
+                continue
+            around = " ".join(q.text[-900:] for q in bl[max(0, n_b - 3):n_b] if q.kind == "text") + " " + " ".join(q.text[:500] for q in bl[n_b + 1:n_b + 3] if q.kind == "text")
+            if preceding is not None and n_b < 2:
+                around = "".join(q.text for q in blocks_of(*preceding, reader.furniture, reader.known_word) if q.kind == "text")[-900:] + " " + around
+            _equation(reader, pt, b, items, around)
+            continue
+        if b.kind == "caption":
+            key = _figure_key(b.text)
+            if key and key not in done and _home(reader, key, page) in (None, page):
+                done.add(key)
+                items += _caption(reader, b, page)
             continue
         s = b.text
+        if b.kind == "head":
+            h = s.strip()
+            reader.part = "abstract" if re.match(r"\W*(?:abstract|summary)\b", h, re.I) and page < 3 else "conclusions" if _CONCLUSIONS.match(h) else "front" if first_head and page == 0 and not re.match(r"\W*(?:\d|[IVX]+\b|introduction)", h, re.I) else ""
         spans = split_sentences(s) if b.kind != "head" else [(0, len(s))]
         if b is cont and spans:
             spans = spans[1:]
+        keep = not reader.quick or reader.part in ("abstract", "conclusions") or reader.part == "front" and (len(s) > 300 or b.kind == "head" or ix is not None and ix.first and _same(ix.first, s))
         for n, (a, e) in enumerate(spans):
-            if not s[a:e].strip():
+            if not s[a:e].strip() or not keep:
                 continue
             part = s[a:e]
             if b is lasttext and n == len(spans) - 1 and tail:
@@ -758,6 +891,8 @@ def page_items(reader, pt, ix, following=None, preceding=None, in_references=Fal
                 part = part[:-1] + tail if re.search(r"[a-z]-$", part) and tail[:1].islower() else part + " " + tail
             if re.search(r"\w@\w", part):
                 continue
+            if reader.opt["citations"]:
+                part = _without_credit(part)
             t = polish("".join(x[0] for x in reader.say(part)))
             if len(re.findall(r"[A-Za-z]", t)) < 2:
                 continue
@@ -768,7 +903,144 @@ def page_items(reader, pt, ix, following=None, preceding=None, in_references=Fal
             ks = [k for k in b.m[a:e]]
             w = b.kind if b.kind != "text" else "paragraph" if n == len(spans) - 1 else "sentence"
             items.append(dict(kind=b.kind, a=min(ks), b=max(ks) + 1, say=t[0].upper() + t[1:], pause=PAUSE[w]))
+        if b.kind == "text" and reader.fetch is not None:
+            for key in _mentions(s):                 # the figure is read after the paragraph that mentions it first
+                if key not in done:
+                    at = _printed_on(reader, key, page)
+                    if at is not None and _home(reader, key, at) == page:
+                        done.add(key)
+                        c = next((q for q in _blocks(reader, at) if q.kind == "caption" and _figure_key(q.text) == key), None)
+                        if c is not None:
+                            items += _caption(reader, c, at)
     return items
+
+
+_CONCLUSIONS = re.compile(r"\W*(?:(?:\d{1,2}|[IVX]{1,5})[.)]?\s+)?(?:(?:summary|conclusions?|concluding remarks|outlook|perspectives?)(?:\s*(?:and|&|,)\s*(?:the\s+)?(?:[a-z]+\s+)?(?:outlook|conclusions?|perspectives?|future|summary)[\w ]*)?)\W*$", re.I)
+
+
+def _same(a, b):
+    f = lambda t: re.sub(r"\W+", "", LEVELS_.sub("", t)).lower()[:24]
+    return f(a) == f(b)
+
+
+def _without_credit(t):
+    """Cuts "Adapted with permission from ..." off, and nothing before it."""
+    if CREDIT.match(LEVELS_.sub("", t)):
+        return ""
+    m = CREDIT_IN.search(t)
+    return t[:m.start()].rstrip(" ;,(") if m else t
+
+
+CREDIT_IN = re.compile(r"(?:(?:Adapted|Reprinted|Reproduced|Modified|Used|Redrawn)(?: and \w+)?\s+(?:in part )?(?:with (?:the )?(?:kind )?permission|by permission|under|from refs?\b)|(?:Copyright|\u00a9)\s*(?:\u00a9\s*)?(?:19|20)\d\d\b)")
+
+
+# ---- figures: read once, after the paragraph that mentions them first
+def _figure_key(t):
+    m = CAPTION.match(LEVELS_.sub("", t))
+    if not m:
+        return None
+    k = m.group(2).lower().rstrip(".")
+    return ("Supplementary " if m.group(1) else "") + ("Table" if k.startswith("tab") else "Scheme" if k.startswith("sch") else "Chart" if k.startswith("cha") else "Figure"), m.group(3)
+
+
+_MENTION = re.compile(r"(Supplementary |Extended Data )?\b(Figures?|Figs?\.?|FIGS?\.?|Tables?|Schemes?|Charts?)\s*((?:S?\d+|[IVX]+\b)(?:\s*\(?[a-zA-Z]\)?(?![a-zA-Z]))?(?:\s*(?:,|and|&)\s*S?\d+(?:\s*\(?[a-zA-Z]\)?(?![a-zA-Z]))?)*)")
+
+
+def _mentions(t):
+    out = []
+    for m in _MENTION.finditer(LEVELS_.sub("", t)):
+        k = m.group(2).lower()
+        k = "Table" if k.startswith("tab") else "Scheme" if k.startswith("sch") else "Chart" if k.startswith("cha") else "Figure"
+        for n in re.findall(r"S?\d+|[IVX]+\b", m.group(3)):
+            q = (("Supplementary " if m.group(1) else "") + k, n)
+            if q not in out:
+                out.append(q)
+    return out
+
+
+def _blocks(reader, page):
+    """The untouched blocks of another page (kept, because several figures ask for them)."""
+    key = (page, len(reader.furniture))
+    if key not in reader._seen:
+        got = reader.fetch(page) if reader.fetch else None
+        reader._seen[key] = blocks_of(*got, reader.furniture, reader.known_word) if got else []
+        while len(reader._seen) > 12:
+            reader._seen.pop(next(iter(reader._seen)))
+    return reader._seen[key]
+
+
+def _printed_on(reader, key, page):
+    return next((p for p in (page, page + 1, page - 1, page + 2) if any(b.kind == "caption" and _figure_key(b.text) == key for b in _blocks(reader, p))), None)
+
+
+def _home(reader, key, printed):
+    """The page whose text mentions the figure first, at most two pages before or one after its own; None: where it is printed."""
+    if reader.fetch is None:
+        return None
+    for p in range(printed - 2, printed + 2):
+        if any(b.kind == "text" and key in _mentions(b.text) for b in _blocks(reader, p)):
+            return p
+    return None
+
+
+_PANEL = r"\(\s*([A-Za-z])\s*\)|\(\s*([A-Za-z])\s*[-\u2013]\s*([A-Za-z])\s*\)|\(\s*([A-Za-z])\s*(?:,|and)\s*([A-Za-z])\s*\)"
+
+
+def _panels(t):
+    """"(A) Diagram" -> "Panel A: Diagram", and inside a sentence "panel A"."""
+    before = re.match(r"[\s\ue000-\ue003]*(?:%s)" % _PANEL, t) is not None       # "(A) one thing and (B) another"
+
+    def one(m):
+        a, b, c, d, e = m.groups()
+        w = "anel " + a.upper() if a else "anels %s to %s" % (b.upper(), c.upper()) if b else "anels %s and %s" % (d.upper(), e.upper())
+        if not re.sub("[\ue000-\ue003\\s]", "", t[:m.start()]) or re.search(r"[.;:]\s*$", t[:m.start()]):
+            return "P" + w + ": "
+        if before:
+            return "p" + w + ": "
+        if re.search(r"\b[Pp]anels?\s*$", t[:m.start()]):
+            return w.split(" ", 1)[1]
+        return ", p" + w + "," if re.match(r"\s*[a-z]", t[m.end():]) else ", p" + w
+    return re.sub(_PANEL, one, t)
+
+
+def _caption(reader, b, page):
+    how = reader.opt["captions"]
+    how = {True: "full", False: "none"}.get(how, how)
+    s = b.text
+    m = CAPTION.match(s)
+    key = _figure_key(s)
+    if how == "none" or not m or not key:
+        return []
+    name = key[0] + " " + " ".join(W.number(q) if q.isdigit() else q for q in re.findall(r"\d+|[A-Z]", key[1])) if not re.fullmatch(r"[IVX]+", key[1]) else key[0] + " " + W.number(str(_roman(key[1])))
+    base = dict(kind="caption", page=page, fig=key, a=min(b.m), b=max(b.m) + 1, pause=PAUSE["caption"])
+    if how == "name":
+        return [dict(base, say="%s is on page %s." % (name, W.number(str(page + 1))))]
+    end = m.end(3)
+    while end < len(s) and s[end] in " .:|\u2013\u2014-\ue001\ue003":
+        end += 1
+    rest = s[end:]
+    out = []
+    for a, e in split_sentences(rest):
+        part = _without_credit(rest[a:e]) if reader.opt["citations"] else rest[a:e]
+        if not part.strip() or re.match(r"\s*From [A-Z][\w ,.&]+(?:19|20)\d\d", part) or re.search(r"\w@\w", part):
+            continue
+        t = polish("".join(x[0] for x in reader.say(_panels(part))))
+        t = re.sub(r"\b([Pp]anels?) ([A-Z](?: (?:to|and) [A-Z])?)(?:\s*[:,])+\s*", lambda q: "%s %s%s " % (q.group(1), q.group(2), ":" if q.group(1)[0] == "P" or re.match(r"[Pp]anels? [A-Z](?: (?:to|and) [A-Z])?\s*:", q.group(0)) else ","), t)
+        if len(re.findall(r"[A-Za-z]", t)) < 2:
+            continue
+        ks = b.m[end + a:end + e]
+        if t[-1] not in ".!?":
+            t = t.rstrip(",:; ") + "."
+        out.append(dict(base, a=min(ks), b=max(ks) + 1, say=t[0].upper() + t[1:]))
+        if how == "first" or key[0].endswith("Table") and len(out) >= 2:
+            break
+    if not out:
+        return [dict(base, say=name + ".")]
+    out[0]["say"] = name + ". " + out[0]["say"]
+    out[0]["a"] = min(b.m)
+    if not key[0].endswith("Table"):
+        out[-1]["say"] += " End of figure."
+    return out
 
 
 def _wanted(bl, ix, opt, in_references):
@@ -798,6 +1070,13 @@ def ends_in_references(ix, before=False):
     return any(REFS_HEAD.match(h[1].strip()) for h in ix.heads[-1:])
 
 
+def _goes_on(a, b):
+    """Does the text b, at the top of the next page, continue a?"""
+    if finished(a):
+        return False
+    return _begins_inside(b) or len(a) > 80 and re.search(r"[a-z,\u2013-]\s*$|\ue003\s*$", a) is not None and len(b) > 40
+
+
 def _begins_inside(s):
     return s[:1].islower() or s[:1] in "([\u2212" or s[:1].isdigit()
 
@@ -807,7 +1086,7 @@ def _ordered(bl, opt):
     out, wait = [], []
     for k, b in enumerate(bl):
         if b.kind == "caption":
-            if opt["captions"]:
+            if opt["captions"] not in (False, "none"):
                 wait.append(b)
             continue
         if b.kind == "text" and out and out[-1].kind == "text" and wait and not finished(out[-1].text) and _begins_inside(b.text):
@@ -830,32 +1109,87 @@ def _ordered(bl, opt):
     return out + wait
 
 
-def _equation(reader, pt, b, items):
+def _equation(reader, pt, b, items, context=""):
+    """Short equations are said, long ones are described by what they give, doubtful ones are only announced."""
     idx = sorted(set(b.idx))
     if not idx:
         return
-    x1 = float(pt.box[idx, 2].max())
-    num, tail = "", []
-    text = "".join(pt.chars[k] for k in idx)
-    m = re.search(r"\(\s*([A-Z]?\d{1,3}(?:\.\d{1,3})?[a-z]?)\s*\)\s*$", text)
-    if m:
-        cut = [k for k in idx[len(idx) - (len(text) - m.start()):]]
-        rest = idx[:len(idx) - len(cut)]
-        if not rest or pt.box[cut, 0].min() - pt.box[rest, 2].max() > 8:
-            num, tail = m.group(1), cut
-            idx = rest
-    del x1
-    words = None
-    if idx and reader.opt["equations"] == "words":
-        words = mathspeak.speak(pt, idx)
-        if words and len(words.split()) > 90:
-            words = None
-    if not words and not num:
+    num, tail = b.number, list(b.numidx)
+    if not num:
+        text = "".join(pt.chars[k] for k in idx)
+        m = re.search(r"\(\s*([A-Z]?\d{1,3}(?:\.\d{1,3})?[a-z]?)\s*\)\s*$", text)
+        if m:
+            cut = idx[len(idx) - (len(text) - m.start()):]
+            rest = idx[:len(idx) - len(cut)]
+            if not rest or pt.box[cut, 0].min() - pt.box[rest, 2].max() > 8:
+                num, tail, idx = m.group(1), cut, rest
+    signs = "".join(pt.chars[k] for k in idx)
+    is_eq = len(idx) >= 4 and any(c in "=\u2248\u221d\u2264\u2265\u2192\u21cc\u2261\u223c" for c in signs) and not any(c in "\"'{};\\" for c in signs)
+    if not num and not is_eq:
         return
-    n = ("Equation " + polish("".join(q[0] for q in reader.say(num))) + ". ") if num else ""
-    say = n + (words[0].upper() + words[1:] + "." if words else "")
+    how = reader.opt["equations"]
+    exact = mathspeak.speak(pt, idx) if idx and how not in ("announce", "skip") else None
+    if exact and (mathspeak.doubtful(exact, signs.count("=")) or any(ord(mathspeak._CODE.get(c, c)[:1] or "x") < 32 for c in signs)):
+        exact = None
+    name = ("Equation " + polish("".join(q[0] for q in reader.say(num)))) if num else ""
+    pause, full = PAUSE["equation"], None
+    if exact:
+        full = [((name + ". ") if name else "") + mathspeak.parts(exact)[0][:1].upper() + mathspeak.parts(exact)[0][1:] + ","] + [q + "," for q in mathspeak.parts(exact)[1:]]
+        full[-1] = full[-1].rstrip(",") + "."
+        full[0] = full[0][0].upper() + full[0][1:]
+    if exact is None:
+        say = (name + " is shown on the page.") if name else "An equation is shown here."
+    elif how == "words":
+        say = ((name + ". ") if name else "") + exact[0].upper() + exact[1:] + "."
+    else:
+        t = mathspeak.plain(exact)
+        if len(t) <= SHORT:
+            say = ((name + ". ") if name else "") + t[0].upper() + t[1:] + "."
+        else:
+            left = t.split(" equals ")[0].strip(" ,") if " equals " in t else ""
+            what = _meaning(pt, idx, context) if left else ""
+            if what:
+                what = polish("".join(q[0] for q in reader.say(what)))
+            if left and len(left.split()) <= 7:
+                say = "%s gives %s. It is long, so please look at the page." % (name or "This equation", left + (", the " + what if what else ""))
+            else:
+                say = "%s is long, so please look at the page." % (name or "This equation")
+            pause = PAUSE["long"]
     every = idx + tail
-    items.append(dict(kind="equation", a=min(every), b=max(every) + 1, say=say, pause=PAUSE["equation"]))
+    items.append(dict(kind="equation", a=min(every), b=max(every) + 1, say=say, pause=pause, full=full, box=tuple(float(v) for v in (pt.box[every, 0].min(), pt.box[every, 1].min(), pt.box[every, 2].max(), pt.box[every, 3].max()))))
+
+
+SHORT = 150                       # about ten seconds
+_NOT_A_NAME = {"is", "are", "that", "which", "where", "when", "and", "as", "by", "for", "in", "on", "with", "to", "be", "can", "we", "given", "each", "same", "value", "values", "parameter", "quantity", "variable", "symbol", "equation", "expression"}
+
+
+def _meaning(pt, idx, context):
+    """"total fractional occupancy" for the sign before "=", from the sentences around the equation."""
+    eq = [k for k in idx if pt.chars[k] == "="]
+    if not eq:
+        return ""
+    x = min(float(pt.box[k, 0]) for k in eq)
+    left = sorted((k for k in idx if float(pt.box[k, 2]) <= x + .5), key=lambda k: float(pt.box[k, 0]))
+    sym = "".join(pt.chars[k] for k in left)
+    if not 1 <= len(sym) <= 6:
+        return ""
+    t = re.sub(r"\s+", " ", re.sub("[\ue000-\ue003]", "", context))
+    q = re.escape(sym)
+    best = ""
+    for m in re.finditer(r"\b(?:[Tt]he|[Aa]n?|[Oo]ur|[Tt]otal)\s+((?:[A-Za-z][\w-]*\s+){1,6})" + q + r"(?![\w\u0370-\u03ff])", t):
+        w = m.group(1).split()
+        if m.group(0).lower().startswith("total"):
+            w = ["total"] + w
+        for k in range(len(w) - 1, -1, -1):
+            if w[k].lower() in ("the", "a", "an"):
+                w = w[k + 1:]
+                break
+        if w and not any(v.lower() in _NOT_A_NAME for v in w):
+            best = " ".join(w)
+    if not best:
+        m = re.search(r"(?<![\w\u0370-\u03ff])" + q + r"\s+(?:is|denotes|represents|describes)\s+the\s+((?:[A-Za-z][\w-]*\s?){1,6}?)(?=\s*(?:[,.;:(]|and\b|in\b|for\b|which\b|with\b|at\b))", t)
+        best = m.group(1).strip() if m and not any(v.lower() in _NOT_A_NAME - {"is"} for v in m.group(1).split()) else ""
+    return best
 
 
 def furniture_of(pages):

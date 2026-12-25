@@ -21,6 +21,16 @@ KNOWN = re.compile(r"^(abstract|introduction|background|theory|methods?|material
 DOI = re.compile(r"\b10\.\d{4,9}/[^\s\"<>{}|\\^\[\]`]+", re.I)
 
 
+def starts_caption(t, before, x0, y0, size):
+    """"Fig. 4. Among several ..." can also be a line inside a paragraph. before: (x0, y1, size, text) of the line above."""
+    m = CAPTION.match(t)
+    if m and before is not None:
+        bx, by, bs, bt = before
+        if abs(bx - x0) < 12 and abs(bs - size) < .4 and -.3 * size < y0 - by < .7 * size and not re.search(r"[.!?:]\W*\d*\s*$", bt):
+            return None
+    return m
+
+
 class PageIndex:
     """What was found on one page (light enough to keep for every page)."""
     __slots__ = ("page", "heads", "caps", "eqs", "refs", "doi", "body", "first")
@@ -70,6 +80,7 @@ def index_page(eng, docid, i, count):
             ix.first = " ".join(r[4] for r in rows if abs(r[5] - top) < .6)[:220]
     graphics = None
     in_refs = False
+    at = []
     for k, r in enumerate(rows):
         x0, y0, x1, y1, t, size, bold, ln = r
         short = len(t) < 110 and not t.endswith((",", ";"))
@@ -77,14 +88,25 @@ def index_page(eng, docid, i, count):
         if short and pt.h * .04 < y0 < pt.h * .95 and re.search(r"[A-Za-z]{3}", t):
             num = NUMBERED.match(t)
             larger, known = size > body * 1.12, KNOWN.match(re.sub(r"^[\dIVX.]+\s+", "", t))
-            if (num and (larger or bold)) or (larger and size < body * 2.6 and i > 0 and len(t) > 3) or (known and (bold or larger or t.isupper())):
+            before = rows[k - 1] if k else None
+            # "2.1. Binding motifs" in letters of the ordinary size, often italic: a short line of its own
+            plain = num and "." in num.group(1) and num.group(1)[0].isdigit() and size > .93 * body and len(t) < 90 and x1 - x0 < pt.w * (.4 if before is not None and y0 - before[3] > .7 * body else .345) and not re.search(r"[.,;:]$|\d\s*%", t) and \
+                re.search(r"[a-z]{3}", t) and (before is None or before[3] < y0 - .25 * body or before[1] > y0 or re.search(r"[.!?\])\d]$", before[4]))
+            nx = rows[k + 1] if k + 1 < len(rows) else None
+            if not num and nx and abs(nx[5] - size) < .3 and -.3 * size < nx[1] - y1 < .8 * size and abs(nx[0] - x0) < 14 and len(t) > 45 and nx[4][:1].islower():
+                larger = False                               # the first line of a paragraph
+            if not num and before and len(t) > 45 and abs(before[5] - size) < .3 and -.3 * size < y0 - before[3] < .8 * size and abs(before[0] - x0) < 14 and k - 1 not in at:
+                larger = False                               # its last line
+            if plain or (num and (larger or bold)) or (larger and size < body * 2.6 and i > 0 and len(t) > 3) or (known and (bold or larger or t.isupper())):
                 if not CAPTION.match(t) and not re.search(r"[=<>\u222b\u2211]", t):
                     level = num.group(1).count(".") if num and num.group(1)[0].isdigit() else 0
                     ix.heads.append((level, t, i, max(0.0, y0 - 6), size))
+                    at.append(k)
             if re.match(r"^(\d+\.?\s+)?(references|bibliography|literature cited|notes and references)\W*$", t, re.I):
                 in_refs = True
         # captions
-        m = CAPTION.match(t)
+        q = rows[k - 1] if k else None
+        m = starts_caption(t, q and (q[0], q[3], q[5], q[4]), x0, y0, size)
         if m:
             nxt = rows[k + 1] if k + 1 < len(rows) else None
             end = y1
@@ -114,6 +136,21 @@ def index_page(eng, docid, i, count):
                 y, x1 = rows[j][3], max(x1, rows[j][2])
                 j += 1
             ix.refs.append((next(g for g in m.groups() if g), i, (x0 - 3, y0 - 3, x1 + 3, y + 3), in_refs))
+    # four or more lines in a row are a paragraph: on a page full of references the text around them looks large
+    drop = set()
+    for n in range(len(at)):
+        m = n
+        while m + 1 < len(at) and at[m + 1] == at[m] + 1 and abs(ix.heads[m + 1][4] - ix.heads[n][4]) < .3 and not NUMBERED.match(ix.heads[m + 1][1]):
+            m += 1
+        if m - n >= 3:
+            drop |= set(range(n, m + 1))
+    # a line that starts inside a sentence, or is a sentence of its own, is not a heading
+    keep = []
+    for n, h in enumerate(ix.heads):
+        second = keep and keep[-1] == n - 1 and at[n] == at[n - 1] + 1 and abs(h[4] - ix.heads[n - 1][4]) < .3       # a title of two lines
+        if n not in drop and (NUMBERED.match(h[1]) or second or not (h[1][0].islower() or h[1].endswith(".") and len(h[1]) > 40)):
+            keep.append(n)
+    ix.heads = [ix.heads[n] for n in keep]
     return ix
 
 
@@ -136,6 +173,9 @@ def _figure_rect(pt, rows, graphics, cap, kind, body):
     two = any(r[2] < mid + 6 and r[2] - r[0] > .3 * pt.w for r in rows) and any(r[0] > mid - 6 and r[2] - r[0] > .3 * pt.w for r in rows)
     if not two:
         lim = (0, pt.w)
+    top0 = min([b[1] for b in graphics if b[3] < cy0 + 2 and b[3] - b[1] > 8 and (b[2] - b[0] < pt.w * .98 or b[3] - b[1] < pt.h * .9)] + [pt.h * .05])
+    # page headers, page numbers and text that runs up the side are not part of a figure
+    rows = [r for r in rows if not (r[3] - r[1] > 2.5 * max(r[2] - r[0], r[5]) and len(r[4]) > 5 or r[2] < pt.w * .035 or r[0] > pt.w * .965 or r[1] < pt.h * .085 and r[3] < min(cy0 - 40, top0) and 5 < len(r[4]) < 90)]
     text_w = [r for r in rows if r[0] >= lim[0] - 2 and r[2] <= lim[1] + 2]
     col0 = min([r[0] for r in text_w] + [cx0])
     col1 = max([r[2] for r in text_w] + [cx1])
@@ -251,7 +291,14 @@ class DocIndex:
         heads = [h for h in heads if counts[h[1].lower()] < 3]              # running page headers
         if len(heads) > 400:
             heads = [h for h in heads if NUMBERED.match(h[1])]
-        return [(h[0], h[1], h[2], h[3]) for h in heads]
+        out = []
+        for h in heads:                                                     # a title of two or three lines is one entry
+            if out and out[-1][2] == h[2] and abs(out[-1][5] - h[4]) < .3 and 0 < h[3] - out[-1][4] < 1.7 * h[4] and not NUMBERED.match(h[1]) and not KNOWN.match(h[1]):
+                out[-1][1] += " " + h[1]
+                out[-1][4] = h[3]
+            else:
+                out.append([h[0], h[1], h[2], h[3], h[3], h[4]])
+        return [tuple(h[:4]) for h in out]
 
     @property
     def doi(self):

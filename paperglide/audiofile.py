@@ -36,10 +36,10 @@ def id3(title, artist, chapters, total):
 class Job:
     """Makes the file in the background. progress(done, total, seconds) and finished(error) come from other threads."""
 
-    def __init__(self, doc, pages, path, voice, speed, options, own, progress, finished):
+    def __init__(self, doc, pages, path, voice, speed, options, own, progress, finished, quick=False):
         self.doc, self.pages, self.path = doc, list(pages), path
         self.voice, self.speed, self.options, self.own = voice, speed, options, own
-        self.progress, self.finished = progress, finished
+        self.progress, self.finished, self.quick = progress, finished, quick
         self.cancelled = False
         self.thread = threading.Thread(target=self._run, name="audio file", daemon=True)
         self.thread.start()
@@ -73,11 +73,11 @@ class Job:
         from . import speech
         d = self.doc
         opt = {k: v for k, v in self.options.items()}
-        r = self._ask(lambda e, j: speech.prepare(e, d, opt, self.own))
+        r = self._ask(lambda e, j: speech.prepare(e, d, opt, self.own, self.quick))
         cache, items = collections.OrderedDict(), []
-        for i in self.pages:
+        for i in range(d.n) if self.quick else self.pages:
             for it in self._ask(lambda e, j, i=i: speech.page_script(e, d, r, i, cache)):
-                items.append(dict(it, page=i))
+                items.append(dict(it, page=it.get("page", i)))
         if not items:
             raise ValueError("there is no text on these pages")
         total = sum(len(i["say"]) for i in items)
@@ -94,7 +94,7 @@ class Job:
                 if self.cancelled:
                     return
                 if it["kind"] == "head" or not chapters:
-                    chapters.append((it["say"].rstrip(".")[:80] if it["kind"] == "head" else d.title[:80], at))
+                    chapters.append((it["say"].replace("\u2063", "").rstrip(".")[:80] if it["kind"] == "head" else d.title[:80], at))
                 a = np.concatenate([speech._voice.make(it["say"], self.voice, self.speed), np.zeros(int(V.RATE * it["pause"] / self.speed), np.float32)])
                 out.write(np.clip(a * .95, -1, 1))
                 at += len(a) / V.RATE

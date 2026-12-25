@@ -12,6 +12,8 @@ import re
 
 import numpy as np
 
+from . import library
+
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "voice")
 VOWELS = set("AIOQWYaiuæɑɒɔəɛɜɪʊʌᵻ")
 _TAUS = set("AIOWYiuæɑəɛɪɹʊʌ")
@@ -89,6 +91,12 @@ class Speller:
                 continue
             self.d[w] = self._to_british(p) if british else p
         self.cache = {}
+        self.mine = {}                                         # from the word libraries: {"langmuir": sounds}
+
+    def use(self, sounds):
+        """Exact sounds of the word libraries; they are asked first."""
+        self.mine = {w: self._to_british(p) if self.british else p for w, p in sounds.items()}
+        self.cache = {}
 
     @staticmethod
     def _to_british(p):
@@ -97,9 +105,18 @@ class Speller:
 
     def known(self, w):
         w = w.lower()
-        return w in self.d or w.endswith("s") and w[:-1] in self.d
+        return w in self.mine or w in self.d or w.endswith("s") and w[:-1] in self.d
+
+    def sure(self, w):
+        """Is the sound of w taken from a dictionary or a library, or built from a known word?"""
+        lw = w.lower()
+        return self.known(lw) or lw.capitalize() in self.d or bool(self._stem(lw, None))
 
     def _get(self, w, tag=None):
+        if self.mine:
+            p = self.mine.get(w.lower())
+            if p:
+                return p
         p = self.d.get(w)
         if p is None:
             p = self.d.get(w.lower()) or self.d.get(w.capitalize())
@@ -127,7 +144,13 @@ class Speller:
         w = w.replace("\u2019", "'")
         if len(w) == 1:
             return self._get(w.upper()) or ""
-        if w.isupper() and w not in self.d and not (len(w) > 4 and w.lower() in self.d):
+        if self.mine and w.lower() not in self.mine:            # "Langmuirs" follows "Langmuir"
+            lw = w.lower()
+            if lw.endswith("ies") and lw[:-3] + "y" in self.mine:
+                return self._s(self.mine[lw[:-3] + "y"])
+            if lw.endswith("s") and lw[:-1] in self.mine:
+                return self._s(self.mine[lw[:-1]])
+        if w.isupper() and w not in self.d and w.lower() not in self.mine and not (len(w) > 4 and w.lower() in self.d):
             return self.letters(w)
         p = self._get(w, tag)
         if p:
@@ -171,7 +194,7 @@ class Speller:
         for pre in _PREFIX:
             r = w[len(pre):]
             if w.startswith(pre) and len(r) > 3:
-                a, b = self.d.get(pre), self._get(r, tag) or self._stem_only(r, tag)
+                a, b = {"re": "ɹˌi", "de": "dˌi", "pre": "pɹˌi", "co": "kˌO"}.get(pre) or self.d.get(pre), self._get(r, tag) or self._stem_only(r, tag)
                 a = a["DEFAULT"] if isinstance(a, dict) else a
                 if b:
                     if not a:
@@ -200,11 +223,15 @@ class Speller:
 
     # ---- a whole sentence
     def sounds(self, text):
-        toks = re.findall(r"[A-Za-z\u00c0-\u017f]+(?:['\u2019][A-Za-z]+)*|[;:,.!?\u2014\u2026]|[-\s]+|.", text)
-        words = [k for k, t in enumerate(toks) if t[0].isalpha()]
+        toks = re.findall(r"\u2063[A-Za-z]+(?:-[A-Za-z]+)*|[A-Za-z\u00c0-\u017f]+(?:['\u2019][A-Za-z]+)*|[;:,.!?\u2014\u2026]|[-\s]+|.", text)
+        words = [k for k, t in enumerate(toks) if t[0].isalpha() or t[0] == library.MARK and len(t) > 1]
         out, prev = [], ""
         for k, t in enumerate(toks):
-            if t[0].isalpha():
+            if t[0] == library.MARK and len(t) > 1:                    # written as it sounds
+                p = library.spelled(t[1:])
+                out.append(self._to_british(p) if self.british else p)
+                prev = t[1:].lower()
+            elif t[0].isalpha():
                 n = next((j for j in words if j > k), None)
                 nxt = toks[n] if n is not None else ""
                 joined = n is not None and not any(c in ";:,.!?" for c in "".join(toks[k + 1:n]))
@@ -226,7 +253,7 @@ class Speller:
             w = "".join(c for c in unicodedata.normalize("NFD", w) if c.isascii())
             lw = w.lower()
         if lw in WEAK and nxt and not (len(w) == 1 and w.isupper() and (prev or not nxt[0].islower())):
-            first = (self.word(nxt) or " ").lstrip("ˈˌ")[:1]
+            first = (library.spelled(nxt[1:]) if nxt[0] == library.MARK else self.word(nxt) or " ").lstrip("ˈˌ")[:1]
             if lw == "the":
                 return "ði" if first in VOWELS else "ðə"
             if lw == "to":

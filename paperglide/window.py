@@ -10,7 +10,7 @@ import traceback
 import urllib.parse
 
 from PySide6.QtCore import QByteArray, QMimeData, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QGuiApplication, QImage, QKeySequence, QPainter, QPalette
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServices, QGuiApplication, QImage, QKeySequence, QPainter, QPalette
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QProgressDialog, QPushButton, QSizePolicy, QSlider, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
@@ -406,6 +406,7 @@ class Window(QMainWindow):
         act(f, "Save", self.save, "Ctrl+S")
         act(f, "Save As\u2026", self.save_as, "Ctrl+Shift+S")
         act(f, "Export Notes to Word\u2026", lambda: self.export_notes("docx"))
+        act(f, "All Notes as One Table\u2026", self.export_table)
         act(f, "Print\u2026", self.print_doc, "Ctrl+P")
         f.addSeparator()
         act(f, "Show File in Folder", self.reveal)
@@ -466,9 +467,17 @@ class Window(QMainWindow):
         act(t, "Read a Graph", lambda: self.set_tool("graph"))
         act(t, "Copy a Table", lambda: self.set_tool("table"))
         act(t, "Copy Citation (BibTeX)\u2026", self.cite)
+        act(t, "Compare Two Versions\u2026", self.compare_pdfs)
+        act(t, "Next Change", lambda: self.go_change(self._cmp["now"] + 1) if getattr(self, "_cmp", None) else None, "F4")
+        act(t, "Previous Change", lambda: self.go_change(self._cmp["now"] - 1) if getattr(self, "_cmp", None) else None, "Shift+F4")
         t.addSeparator()
         act(t, "Read Aloud", self.read_aloud, "Ctrl+Shift+R")
+        act(t, "Quick Listen", self.quick_listen)
+        act(t, "Listening List\u2026", self.listening_list)
+        act(t, "Highlight What You Just Heard", self.mark_heard, "Ctrl+Shift+H")
         act(t, "Save as Audio\u2026", self.save_audio)
+        act(t, "Word Libraries\u2026", self.libraries)
+        act(t, "Find Terms in My Papers\u2026", self.collect_terms)
         act(t, "Recognize Text in Scanned Pages (OCR)\u2026", self.run_ocr)
         t.addSeparator()
         act(t, "Create Desktop Shortcut", self.create_shortcut)
@@ -480,6 +489,7 @@ class Window(QMainWindow):
             act(h, n, lambda i=i: self.help(i), "F1" if i == 0 else None)
         h.addSeparator()
         act(h, "Check for Updates\u2026", self.check_updates)
+        act(h, "Go Back to an Earlier Version\u2026", self.earlier_versions)
         act(h, "Python Packages\u2026", self.packages)
         h.addSeparator()
         a = act(h, "About " + APP_NAME, self.about)
@@ -713,6 +723,9 @@ class Window(QMainWindow):
         last = None
         for p in paths:
             p = os.path.abspath(p)
+            if p.lower().endswith(".pgwords"):
+                QTimer.singleShot(0, lambda p=p: self.libraries(p))
+                continue
             d = next((d for d in self.docs if os.path.normcase(d.path) == os.path.normcase(p)), None)
             if d is None:
                 if not os.path.isfile(p):
@@ -1119,6 +1132,9 @@ class Window(QMainWindow):
         last = getattr(self, "_after_close", None)
         if last:
             self._after_close = None
+            before = getattr(self, "_before_older", None)
+            if before:
+                before()
             last()
 
     # ---------------------------------------------------------------- files that change on disk
@@ -1970,6 +1986,231 @@ class Window(QMainWindow):
             except OSError as ex:
                 self._message("The notes could not be saved.", str(ex))
 
+    def export_table(self, path=None):
+        """The highlights and notes of all open PDFs in one Excel file."""
+        self._commit()
+        docs = [d for d in self.docs if d.ready]
+        waiting = [d for d in self.docs if not d.ready and not d.error]
+        with_notes = [d for d in docs if d.annots]
+        if waiting:                                            # PDFs that were not looked at yet are opened first
+            for d in self.docs:
+                if not d.ready:
+                    d.load()
+            self._table_wait = getattr(self, "_table_wait", 0) + 1
+            if self._table_wait < 60:
+                if self._table_wait == 1:
+                    self.toast.say("Reading the notes of %d PDFs\u2026" % len(self.docs), 4000)
+                return QTimer.singleShot(250, lambda: self.export_table(path))
+        self._table_wait = 0
+        if not with_notes:
+            return self.toast.say("There are no highlights or notes in the open PDFs yet.")
+        if path is None:
+            path, f = QFileDialog.getSaveFileName(self, "Save all notes as a table", os.path.join(self._dir(), "Notes from %d papers.xlsx" % len(with_notes)), "Excel (*.xlsx);;CSV (*.csv)")
+            if path and not os.path.splitext(path)[1]:
+                path += ".csv" if "csv" in f else ".xlsx"
+        if not path:
+            return
+        from . import sheets
+        t = export.table(with_notes)
+        try:
+            if path.lower().endswith(".csv"):
+                import csv
+                with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+                    csv.writer(fh).writerows(t[0][1])
+            else:
+                with open(path, "wb") as fh:
+                    fh.write(sheets.xlsx(t))
+        except OSError as ex:
+            return self._message("The table could not be saved.", str(ex))
+        self.toast.say("%d notes from %d papers are in the table." % (len(t[0][1]) - 1, len(with_notes)), 5000)
+
+    # ================================================================ two versions of a PDF
+    def compare_pdfs(self):
+        from .listwindows import PairDialog
+        g = PairDialog(self, [d.path for d in self.docs], self.doc.path if self.doc else "")
+        self._pair = g
+        g.accepted.connect(lambda: self.compare(*g.pair()))
+        g.open()
+
+    def compare(self, old, new):
+        """Colors what changed between two PDFs, side by side."""
+        if getattr(self, "reader", None) is not None and self.reader.on:
+            self.reader.stop()
+        self.end_compare()
+        self.open_files([old, new], activate=False)
+        a, b = (next(d for d in self.docs if os.path.normcase(d.path) == os.path.normcase(p)) for p in (old, new))
+        for d in (a, b):
+            if not d.ready:
+                d.load()
+        res = {}
+
+        def work(say, stop):
+            from . import compare
+            pages = []
+            t0 = time.time()
+            while not (a.ready and b.ready):
+                if stop() or time.time() - t0 > 60:
+                    raise RuntimeError("one of the PDFs could not be opened")
+                time.sleep(.05)
+            for d in (a, b):
+                l = []
+                for i in range(d.n):
+                    j = self.eng.submit(lambda e, j, i=i: e.text(d.id, i), E.P_NEAR)
+                    while not j.notify.wait(.1):
+                        if stop():
+                            return
+                    if j.error:
+                        raise j.error
+                    l.append(j.result)
+                    say(len(pages) * a.n + i, a.n + b.n + 1, d.name[:60])
+                pages.append(l)
+            if min(sum(len(p.chars) for p in l) for l in pages) < 20:
+                raise RuntimeError("one of the PDFs has no text; use Recognize Text first")
+            say(a.n + b.n, a.n + b.n + 1, "Comparing the words\u2026")
+            res["c"] = compare.diff(*pages)
+            for c in res["c"]:
+                c["old_rects"], c["new_rects"] = compare.rects(pages[0], c["old_at"]), compare.rects(pages[1], c["new_at"])
+                for k, p, l in (("old", c["old_near"], pages[0]), ("new", c["new_near"], pages[1])):
+                    box = l[p[0]].box[min(p[1], len(l[p[0]].box) - 1)] if len(l[p[0]].chars) else (0, 0, 0, 0)
+                    c[k + "_y"] = (p[0], float(box[1]))
+
+        def fin(err):
+            if err:
+                return self._message("The two PDFs could not be compared.", err[:1].upper() + err[1:] + ".")
+            self._compared(a, b, res["c"])
+        self._background("Comparing two PDFs\u2026", work, fin)
+
+    def _compared(self, a, b, changes):
+        if not changes:
+            return self._message("The text of the two PDFs is the same.", "Pictures and the layout were not compared.")
+        if self.set["split"] == "none":
+            self.set_split(self.set["split_default"])
+        self.active = 0
+        self.activate(a, 0)
+        self.activate(b, 1)
+        for v, k in ((self.pane[0].view, "old"), (self.pane[1].view, "new")):
+            m = {}
+            for n, c in enumerate(changes):
+                for p, rs in c[k + "_rects"].items():
+                    m.setdefault(p, []).append((rs, c["kind"], n))
+            v.changes, v.change_now = m, -1
+            v.viewport().update()
+        self._cmp = dict(a=a, b=b, c=changes, now=-1, linked=self.b_link.isChecked())
+        self.b_link.setChecked(False)
+        self._compare_bar()
+        QTimer.singleShot(250, lambda: self.go_change(0))
+
+    def _compare_bar(self):
+        th, c = self.set["theme"], self._cmp
+        self._options("select", "")
+        while self.opt.count():
+            w = self.opt.takeAt(0).widget()
+            if w:
+                w.hide()
+                w.deleteLater()
+
+        def button(ic, tip, fn):
+            b = tool_button(ic, tip, th, size=34)
+            b.clicked.connect(lambda *_: fn())
+            self.opt.addWidget(b)
+            return b
+        button("prev", "Previous change (Shift+F4)", lambda: self.go_change(self._cmp["now"] - 1))
+        button("next", "Next change (F4)", lambda: self.go_change(self._cmp["now"] + 1))
+        n = {k: sum(q["kind"] == k for q in c["c"]) for k in ("changed", "added", "removed")}
+        for k, col in (("changed", "#ffe3a3"), ("added", "#c3efcf"), ("removed", "#ffc9c2")):
+            l = QLabel(" %d %s " % (n[k], k))
+            l.setStyleSheet("background: %s; color: #1b2430; border-radius: 6px; padding: 3px 5px;" % col)
+            self.opt.addWidget(l)
+        b = button("table", "Save the list of changes for Excel", self.save_changes)
+        b = button("x", "End the comparison", self.end_compare)
+        t = QLabel(objectName="soft", textFormat=Qt.TextFormat.PlainText)
+        t.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.opt.addWidget(t, 1)
+        c["label"] = t
+        self.options.show()
+        del b
+
+    def go_change(self, k):
+        c = getattr(self, "_cmp", None)
+        if not c:
+            return
+        k = c["now"] = k % len(c["c"])
+        q = c["c"][k]
+        for v, d, w in ((self.pane[0].view, c["a"], "old"), (self.pane[1].view, c["b"], "new")):
+            if v.doc is not d:
+                self.activate(d, 0 if w == "old" else 1)
+            v.change_now = k
+            rs = q[w + "_rects"]
+            p, y = (min(rs), min(r[1] for r in rs[min(rs)])) if rs else q[w + "_y"]
+            if v.doc is d and d.ready:
+                v.smooth_to(v.tops[p] + y * v.zoom - v.viewport().height() * .35)
+            v.viewport().update()
+        f = lambda t: t if len(t) < 90 else t[:88] + "\u2026"
+        t = {"added": "Added: \u201c%s\u201d" % f(q["new"]), "removed": "Removed: \u201c%s\u201d" % f(q["old"]), "changed": "\u201c%s\u201d became \u201c%s\u201d" % (f(q["old"]), f(q["new"]))}[q["kind"]]
+        try:
+            c["label"].setText("%d of %d   %s" % (k + 1, len(c["c"]), t))
+            c["label"].setToolTip(t)
+        except RuntimeError:                                   # another tool took the bar
+            self._compare_bar()
+            c["label"].setText("%d of %d   %s" % (k + 1, len(c["c"]), t))
+
+    def save_changes(self, path=None):
+        c = getattr(self, "_cmp", None)
+        if not c:
+            return
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Save the list of changes", os.path.join(self._dir(), "Changes in %s.xlsx" % c["b"].name), "Excel (*.xlsx)")
+        if path:
+            from . import compare, sheets
+            try:
+                with open(path if path.lower().endswith(".xlsx") else path + ".xlsx", "wb") as fh:
+                    fh.write(sheets.xlsx([("Changes", compare.rows(c["c"]))]))
+                self.toast.say("The list of changes is saved.")
+            except OSError as ex:
+                self._message("The list could not be saved.", str(ex))
+
+    def end_compare(self):
+        c, self._cmp = getattr(self, "_cmp", None), None
+        for q in self.pane:
+            q.view.changes, q.view.change_now = None, -1
+            q.view.viewport().update()
+        if c:
+            self.b_link.setChecked(c["linked"])
+            self.set_tool(self.tool)
+
+    # ================================================================ earlier versions
+    def earlier_versions(self):
+        from . import net, updates
+        self.toast.say("Looking for the published versions\u2026")
+
+        def got(body, err):
+            try:
+                rels = updates.versions(body) if not err else []
+            except (ValueError, KeyError, TypeError, AttributeError):
+                rels, err = [], "the answer could not be read"
+            if err and err != "404":
+                return self.toast.say("GitHub could not be reached: %s" % err, 6000)
+            if not [r for r in rels if r["version"] != __version__]:
+                return self.toast.say("No other version is published for this computer.", 5000)
+            from .listwindows import VersionsDialog
+            self._versions = g = VersionsDialog(self, rels, __version__)
+            g.accepted.connect(lambda: self._go_back(g.chosen()))
+            g.open()
+        net.text(self, updates.ALL, got)
+
+    def _go_back(self, rel):
+        import shutil
+        from . import updates
+        from .settings import kept_copy
+        older = updates.number(rel["version"]) < updates.number("1.3.0")
+        self.set.save()
+        try:
+            shutil.copyfile(self.set.path, kept_copy())
+        except OSError:
+            pass
+        self._before_older = (lambda: updates.for_older(self.set.path)) if older and rel["url"] else None
+        self._update_now(rel)
+
     def cite(self):
         d = self.doc
         if d and d.ready:
@@ -2066,7 +2307,7 @@ class Window(QMainWindow):
             self.close()
         self._background("Downloading PaperGlide %s\u2026" % rel["version"], work, done)
 
-    def read_aloud(self, page=None, char=0):
+    def read_aloud(self, page=None, char=0, quick=False):
         from .speech import Reader
         from . import voice
         r = getattr(self, "reader", None)
@@ -2075,11 +2316,153 @@ class Window(QMainWindow):
         if r is not None:
             r.stop()
         if not voice.available() and voice.can_run() and not getattr(self, "_no_fetch", False) and not getattr(sys, "frozen", False):
-            return self._fetch_voice(lambda: self.read_aloud(page, char))
-        self.reader = r = Reader(self.view, self.set)
+            return self._fetch_voice(lambda: self.read_aloud(page, char, quick))
+        at = self.set["listened"].get(self.doc.path) if self.doc else None
+        self.reader = r = Reader(self.view, self.set, self.words())
         r.message.connect(lambda m: self.toast.say(m, 5000))
+        r.marked.connect(self.toast.say)
+        r.figure.connect(self._figure_card)
+        r.finished.connect(self._paper_done)
         r.stateChanged.connect(self._reading)
-        r.start(page, char)
+        if page is None and not quick and at and 0 <= at[0] < (self.doc.n if self.doc else 0):
+            if at[0] == self.view.current() or self._go_on_listening:
+                page, char = at[0], at[1]                              # you are still there: it simply goes on
+            else:
+                self.show_banner("You stopped listening %s." % ("at \u201c%s\u201d, page %d" % (at[2][:60], at[0] + 1) if at[2] else "on page %d" % (at[0] + 1)),
+                                 ("Continue there", lambda: self.reader._go(at[0], at[1]) if self.reader.on and self.reader.r is not None else self.read_aloud(at[0], at[1])), ("Stay here", lambda: None))
+        self._go_on_listening = False
+        r.start(page, char, quick)
+
+    _go_on_listening = False
+
+    def mark_heard(self):
+        r = getattr(self, "reader", None)
+        if r is not None and r.on:
+            r.mark(self.set["colors"]["highlight"])
+        else:
+            self.toast.say("Start Read Aloud first.")
+
+    def quick_listen(self):
+        """Only the abstract, the figure captions and the conclusions."""
+        r = getattr(self, "reader", None)
+        if r is not None and r.on:
+            r.stop()
+        if self.doc and self.doc.ready:
+            self.read_aloud(quick=True)
+
+    def _figure_card(self, f):
+        """Shows the figure in a corner while its caption is read."""
+        c, self._card = getattr(self, "_card", None), None
+        if c is not None:
+            try:
+                c.hide()
+                c.deleteLater()
+            except RuntimeError:
+                pass
+        self._card_now = f
+        r = getattr(self, "reader", None)
+        if f is None or r is None or r.view.doc is not r.doc:
+            return
+        v, (page, rect, name) = r.view, f
+        vw, vh, dpr = v.viewport().width(), v.viewport().height(), v.devicePixelRatioF()
+        s = min(2.0, min(620, vw * .62) / max(1, rect[2] - rect[0]), max(150, vh * .52) / max(1, rect[3] - rect[1]))
+        did, night = r.doc.id, v.night
+
+        def done(j):
+            if j.result is None or self._card_now != f or r.view.doc is not r.doc:
+                return
+            from .widgets import Preview
+            j.result.setDevicePixelRatio(dpr)
+            self._card = p = Preview(v.viewport(), j.result, "%s, page %d. Click to go there." % (name, page + 1), v.theme)
+            p.clicked.connect(lambda: v.show_rect(page, rect))
+            p.move(vw - p.width() - 18, max(6, vh - p.height() - 76))
+            p.show()
+        self.eng.submit(lambda e, j: e.render(did, page, s * dpr, rect, job=j, night=night), E.P_VISIBLE, done)
+
+    def _paper_done(self):
+        """The next paper of the listening list."""
+        q = self.set["queue"]
+        if not getattr(self, "_queue_on", False) or not self.doc:
+            return
+        here = os.path.normcase(self.reader.doc.path)
+        k = next((k for k, p in enumerate(q) if os.path.normcase(p) == here), None)
+        rest = q[k + 1:] if k is not None else []
+        nxt = next((p for p in rest if os.path.isfile(p)), None)
+        if nxt is None:
+            self._queue_on = False
+            return self.toast.say("The listening list is finished.", 5000)
+        self._listen_to(nxt)
+
+    def _listen_to(self, path, start=False):
+        self._queue_on = True
+        if getattr(self, "reader", None) is not None:
+            self.reader.stop(quiet=True)
+            self._reading(False)
+        d = self.open_files([path])
+        if d is None:
+            return
+        if not start:
+            self.toast.say("Next paper: %s" % d.name[:80], 5000)
+        quick = bool(self.set["queue_quick"])
+
+        def go(n=0):
+            if self.doc is not d or n > 300:
+                return
+            if not d.ready or self.view.doc is not d:
+                return QTimer.singleShot(100, lambda: go(n + 1))
+            at = self.set["listened"].get(d.path)
+            self.read_aloud(*((at[0], at[1]) if at and not quick else (0, 0)), quick=quick)
+        go()
+
+    def listening_list(self):
+        from .listwindows import QueueDialog
+        g = QueueDialog(self, self.set["queue"], [d.path for d in self.docs], self.set["queue_quick"])
+        self._queue = g
+
+        def ok():
+            self.set["queue"], self.set["queue_quick"] = g.paths(), g.quick.isChecked()
+            self.set.save()
+            if g.play and self.set["queue"]:
+                self._listen_to(g.play, True)
+        g.accepted.connect(ok)
+        g.open()
+
+    def fix_word(self):
+        """The words of the sentence that was just heard: pick the one that was wrong."""
+        r = getattr(self, "reader", None)
+        it = r.last() if r is not None and r.on else None
+        if it is None:
+            return
+        if not r.paused:
+            self._reader_toggle()
+
+        def go(j):
+            t = j.result.text[it["a"]:it["b"]] if j.result is not None else ""
+            seen, l = set(), []
+            for w in re.findall(r"[A-Za-z\u00c0-\u017f][\w\u00c0-\u017f'\u2019()+/-]*[\w)+]", re.sub(r"[-\u00ad\x02]\s*[\r\n]+\s*", "", t)):
+                if w.count("(") != w.count(")"):
+                    w = w.strip("()")
+                if len(w) > 2 and w not in seen:
+                    seen.add(w)
+                    l.append(w)
+            from . import speech
+            sure = speech._voice.speller().sure
+            l.sort(key=lambda w: w.islower() and sure(w))                # names, formulas and rare words first
+            if not l:
+                return
+            m = QMenu(self)
+            m.addSection("Which word was wrong?")
+            for w in l[:26]:
+                m.addAction(w, lambda w=w: self.say_like(w))
+            m.addSeparator()
+            m.addAction("Another word\u2026", lambda: self.say_like(QInputDialog.getText(self, "Say it like this", "Word as it is printed:")[0]))
+            b = getattr(self, "_fix_button", None)
+            try:
+                m.popup(b.mapToGlobal(b.rect().bottomLeft()))
+            except (AttributeError, RuntimeError):
+                m.popup(QCursor.pos())
+            self._fix_menu = m
+        r.doc.eng.submit(lambda e, j: e.text(r.doc.id, it["page"]), E.P_TEXT, go)
 
     def _fetch_voice(self, then):
         """Started from the source code: the natural voice is downloaded once."""
@@ -2159,6 +2542,7 @@ class Window(QMainWindow):
             b.clicked.connect(fn)
             self.opt.addWidget(b)
             return b
+        button("secprev", "Previous section", lambda: r.section(-1))
         button("prev", "Previous sentence", lambda: r.skip_by(-1))
         b_play = button("pause", "Pause or continue (Space)", lambda: None)
 
@@ -2170,7 +2554,19 @@ class Window(QMainWindow):
         b_play.clicked.connect(toggle)
         self._reader_toggle = toggle
         button("next", "Next sentence", lambda: r.skip_by(1))
+        button("secnext", "Next section", lambda: r.section(1))
         button("stop", "Stop reading", r.stop)
+        button("hl", "Highlight the sentence you just heard (Ctrl+Shift+H)", self.mark_heard)
+        self._fix_button = button("voice", "Correct a word of this sentence", self.fix_word)
+        b_eq = button("sum", "Read the last equation slowly, part by part", r.slowly)
+        b_eq.setEnabled(False)
+        b_moon = button("moon", "Stop by itself", lambda: None)
+        m = QMenu(b_moon)
+        for n, v in (("After This Section", "section"), ("In 15 Minutes", 15), ("In 30 Minutes", 30), ("In 60 Minutes", 60), ("Do Not Stop", None)):
+            m.addAction(n, lambda n=n, v=v: (r.stop_in(v), self.toast.say("Read Aloud goes on." if v is None else "Read Aloud stops %s." % n.lower())))
+        b_moon.setMenu(m)
+        b_moon.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        b_moon.setStyleSheet("QToolButton::menu-indicator { image: none; }")
         wait = QTimer(b_play, singleShot=True, interval=450)
         wait.timeout.connect(r.renew)
         self.opt.addWidget(self._slider("Speed", .6, 2, self.set["voice_speed"], 20, lambda v: (self.set.__setitem__("voice_speed", v), wait.start())))
@@ -2195,6 +2591,18 @@ class Window(QMainWindow):
         b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         b.setStyleSheet("QToolButton::menu-indicator { image: none; }")
         self.opt.addWidget(b)
+        left = QLabel(objectName="soft")
+        self.opt.addWidget(left)
+        self._left_label = left
+
+        def tick():
+            a, b = r.left()
+            f = lambda s: "%d h %02d min" % (s // 3600, s % 3600 // 60) if s >= 5400 else "%d min" % max(1, round(s / 60))
+            left.setText("Quick listen" if r.quick else "" if b is None else "%s left in this section, %s in all" % (f(a), f(b)))
+            left.setMinimumWidth(left.sizeHint().width())
+            lim = r.limit
+            b_moon.setToolTip("Stop by itself" if not lim else "Stops after this section" if lim[0] == "section" else "Stops in %s" % f(max(0, lim[0])))
+        r.said.connect(lambda _: (tick(), b_eq.setEnabled(r.last("equation") is not None or bool(r.now and r.now.get("full")))))
         t = QLabel(objectName="soft")
         t.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         t.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
@@ -2213,34 +2621,117 @@ class Window(QMainWindow):
             r = getattr(self, "reader", None)
             if r is not None:
                 r.rescript()
-        for k, n in (("citations", "Skip Citations"), ("abbreviations", "Say Abbreviations in Full"), ("formulas", "Say Formulas as Names"), ("captions", "Read Figure Captions"),
-                     ("references", "Read the Reference List")):
+        for k, n in (("citations", "Skip Citations"), ("abbreviations", "Say Abbreviations in Full"), ("formulas", "Say Formulas as Names"), ("references", "Read the Reference List")):
             a = m.addAction(n)
             a.setCheckable(True)
             a.setChecked(bool(o[k]))
             a.toggled.connect(lambda on, k=k: flip(k, on))
-        a = m.addAction("Read Equations in Words")
-        a.setCheckable(True)
-        a.setChecked(o["equations"] == "words")
-        a.toggled.connect(lambda on: flip("equations", "words" if on else "skip"))
+        for k, title, l in (("equations", "Equations", (("smart", "Short Ones in Full, Long Ones Described"), ("words", "Always in Full"), ("announce", "Only Announced"))),
+                            ("captions", "Figures and Tables", (("full", "Whole Caption"), ("first", "First Sentence of the Caption"), ("name", "Only the Number"), ("none", "Nothing")))):
+            q = m.addMenu(title)
+            g = QActionGroup(q)
+            for v, n in l:
+                a = q.addAction(n)
+                a.setCheckable(True)
+                a.setChecked(o[k] == v)
+                g.addAction(a)
+                a.triggered.connect(lambda _=False, k=k, v=v: flip(k, v))
         m.addSeparator()
         m.addAction("Abbreviations and Your Own Words\u2026", self.edit_words)
+        m.addAction("Word Libraries\u2026", self.libraries)
         m.addAction("Save as Audio\u2026", self.save_audio)
         return m
+
+    # ================================================================ word libraries
+    def shelf(self):
+        from . import library
+        if getattr(self, "_shelf", None) is None:
+            self._shelf = library.Shelf(os.path.join(folder(), "libraries"), self.set["libraries"])
+        return self._shelf
+
+    def words(self):
+        """All that Read Aloud knows about words: your own, then the libraries in their order."""
+        from . import speech
+        w = self.shelf().words(self.set["say"])
+        speech._voice.use(w.sounds)
+        return w
+
+    def _words_changed(self):
+        self.set.save()
+        r = getattr(self, "reader", None)
+        if r is not None:
+            r.words = self.words()
+            r.rescript()
+
+    def libraries(self, path=""):
+        from .wordwindows import LibrariesWindow
+        g = getattr(self, "_libs", None)
+        if g is None or not g.isVisible():
+            self._libs = g = LibrariesWindow(self, self.set, self.shelf())
+            g.changed.connect(self._words_changed)
+            g.collect.connect(self.collect_terms)
+            g.show()
+        g.raise_()
+        g.activateWindow()
+        if path:
+            QTimer.singleShot(0, lambda: g.open_file(path))
+        return g
+
+    def collect_terms(self):
+        """Looks through a folder of papers for terms that the voice is not sure of."""
+        from . import collect, speech, wordwindows
+        d, pdfs = wordwindows.ask_folder(self._libs if getattr(self, "_libs", None) and self._libs.isVisible() else self, self.set)
+        if not d:
+            return
+        if not pdfs:
+            return self._message("There are no PDFs in this folder.", d)
+        self._collect(pdfs, os.path.basename(d) or d)
+
+    def _collect(self, pdfs, name):
+        from . import collect, speech, wordwindows
+        w = self.words()
+        res = {}
+
+        def work(say, stop):
+            f = collect.look(self.eng, pdfs, speech._voice.speller(), w, lambda k, n, t: say(k, n, "Paper %d of %d: %s" % (k + 1, n, t)), stop)
+            if f is not None:
+                res["rows"], res["n"], res["bad"] = wordwindows.check_rows(f.rows()), f.papers, f.bad
+
+        def fin(err):
+            if err:
+                return self._message("The papers could not be read.", err)
+            if not res["n"]:
+                return self._message("No text was found in these PDFs.", "Scanned papers need Tools \u203a Recognize Text first.")
+            g = self._terms(res["rows"], "from %d paper%s in \u201c%s\u201d" % (res["n"], "" if res["n"] == 1 else "s", name))
+            wordwindows.keep_check(res["rows"])
+            if res["bad"]:
+                g.toast.say("%d PDF%s had no readable text and %s left out." % (len(res["bad"]), "" if len(res["bad"]) == 1 else "s", "was" if len(res["bad"]) == 1 else "were"), 6000)
+        self._background("Looking for terms\u2026", work, fin)
+
+    def _terms(self, rows, about):
+        from .wordwindows import TermsWindow
+        self._check = g = TermsWindow(self, self.set, rows, "collect", "Terms to check", about, shelf=self.shelf())
+
+        def saved(lib):
+            self.shelf().add(lib)
+            self._words_changed()
+            if getattr(self, "_libs", None) is not None and self._libs.isVisible():
+                self._libs.fill()
+        g.saved.connect(saved)
+        g.show()
+        return g
 
     def say_like(self, word=""):
         """Your own way of saying a word, kept for every paper."""
         word = " ".join(word.split())[:60]
-        t, ok = QInputDialog.getText(self, "Say it like this", "When \u201c%s\u201d is printed, say:" % word, text=self.set["say"].get(word, ""))
+        t, ok = QInputDialog.getText(self, "Say it like this", "When \u201c%s\u201d is printed, say it like this.\nUse ordinary words, or write it as it sounds: LANG-myoor." % word, text=self.set["say"].get(word, ""))
         if ok and word:
             if t.strip():
                 self.set["say"][word] = t.strip()
             else:
                 self.set["say"].pop(word, None)
-            self.set.save()
-            if getattr(self, "reader", None) and self.reader.on:
-                self.reader.rescript()
-            else:
+            self._words_changed()
+            if not (getattr(self, "reader", None) and self.reader.on):
                 self.toast.say("Read Aloud will say it like this in every paper.")
 
     def edit_words(self):
@@ -2257,9 +2748,7 @@ class Window(QMainWindow):
         def ok():
             self.set["say"].clear()
             self.set["say"].update(g.result_words())
-            self.set.save()
-            if getattr(self, "reader", None):
-                self.reader.rescript()
+            self._words_changed()
         g.accepted.connect(ok)
         g.open()
 
@@ -2282,9 +2771,9 @@ class Window(QMainWindow):
             path += ".mp3"
         self.set["last_dir"] = os.path.dirname(path)
         a, b = g.range()
-        self._audio(d, range(a, b), path)
+        self._audio(d, range(a, b), path, quick=g.quick.isChecked())
 
-    def _audio(self, d, pages, path, done=None):
+    def _audio(self, d, pages, path, done=None, quick=False):
         from .audiofile import Job
         from . import speech  # noqa: F401
         import threading
@@ -2297,7 +2786,7 @@ class Window(QMainWindow):
             def progress(k, n, sec):
                 left = (time.time() - t0) / max(1, k) * (n - k)
                 say(k, n, "%d min %02d s of audio made. About %s left." % (sec // 60, sec % 60, "%d min" % round(left / 60) if left > 90 else "%d s" % max(1, left)))
-            j = Job(d, pages, path, self.set["voice"], self.set["voice_speed"], dict(self.set["read"]), dict(self.set["say"]), progress, lambda e: (res.append(e), end.set()))
+            j = Job(d, pages, path, self.set["voice"], self.set["voice_speed"], dict(self.set["read"]), self.words(), progress, lambda e: (res.append(e), end.set()), quick)
             while not end.wait(.2):
                 if stop():
                     j.cancelled = True
@@ -2470,11 +2959,11 @@ class Window(QMainWindow):
         g.deleteLater()
 
     def dragEnterEvent(self, e):
-        if any(u.toLocalFile().lower().endswith(".pdf") for u in e.mimeData().urls()):
+        if any(u.toLocalFile().lower().endswith((".pdf", ".pgwords")) for u in e.mimeData().urls()):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        self.open_files([u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile().lower().endswith(".pdf")])
+        self.open_files([u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile().lower().endswith((".pdf", ".pgwords"))])
 
     def reveal(self, d=None):
         d = d or self.doc

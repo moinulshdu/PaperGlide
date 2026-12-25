@@ -77,15 +77,27 @@ class Voice:
 
     def __init__(self):
         self._session = self._styles = None
-        self._spell = {}
+        self._spell, self._sounds = {}, {}
         self._cache = collections.OrderedDict()
         self._lock = threading.Lock()
 
     def speller(self, british=False):
         if british not in self._spell:
             from .pronounce import Speller
-            self._spell[british] = Speller(british)
+            s = Speller(british)
+            s.use(self._sounds)
+            self._spell[british] = s
         return self._spell[british]
+
+    def use(self, sounds):
+        """The exact sounds of the word libraries that are switched on."""
+        if sounds == self._sounds:
+            return
+        with self._lock:
+            self._sounds = dict(sounds)
+            for s in self._spell.values():
+                s.use(self._sounds)
+            self._cache.clear()
 
     def _load(self):
         if self._session is None:
@@ -98,9 +110,9 @@ class Voice:
             self._styles = {k: z[k] for k in z.files}
         return self._session
 
-    def make(self, text, voice=DEFAULT, speed=1.0):
-        """Sound of one sentence as float32 at 24 kHz, without silence at its ends."""
-        key = (text, voice, round(speed, 2))
+    def make(self, text, voice=DEFAULT, speed=1.0, sounds=""):
+        """Sound of one sentence as float32 at 24 kHz, without silence at its ends. sounds: exactly these."""
+        key = (text, sounds, voice, round(speed, 2))
         with self._lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
@@ -110,7 +122,7 @@ class Voice:
             if style is None:
                 style = self._styles[DEFAULT]
             out = []
-            for ph in chunks(self.speller(voice[0] == "b").sounds(text)):
+            for ph in chunks(sounds or self.speller(voice[0] == "b").sounds(text)):
                 ids = [VOCAB[c] for c in ph if c in VOCAB]
                 if not ids:
                     continue

@@ -52,6 +52,8 @@ class PageView(QAbstractScrollArea):
         self.drag = None
         self.search, self.search_now, self.search_rx = {}, None, None      # page -> [(a, b)]
         self.speak = None                # (page, a, b) being read aloud
+        self.changes = None              # {page: [(rects, kind, number)]} while two versions are compared
+        self.change_now = -1
         self.flash = None
         self.back, self.fwd = [], []
         self.pending_image = None        # signature waiting to be placed
@@ -711,9 +713,18 @@ class PageView(QAbstractScrollArea):
                     c = QColor("#7a4a00" if now else "#4a4000") if self.night else QColor("#ffb86b" if now else "#fff0a8")
                     for q in T.sel_rects(pt, a, b):
                         p.fillRect(B(q), c)
+            if self.changes and i in self.changes:
+                p.setCompositionMode(mult)
+                for rs, kind, k in self.changes[i]:
+                    c = {"added": ("#c3efcf", "#1f4d3a"), "removed": ("#ffc9c2", "#5c2620"), "changed": ("#ffe3a3", "#57430f")}[kind][self.night]
+                    for q in rs:
+                        p.fillRect(B(q), QColor(c))
+                        if k == self.change_now:
+                            p.fillRect(B((q[0], q[3], q[2], q[3] + 1.6)), QColor({"added": "#13754a", "removed": "#b42318", "changed": "#9a5b00"}[kind]))
             if self.speak and self.speak[0] == i:
                 p.setCompositionMode(mult)
-                for q in T.sel_rects(pt, self.speak[1], self.speak[2]):
+                box = self.speak[3] if len(self.speak) > 3 else None          # an equation is one piece
+                for q in [(box[0] - 5, box[1] - 4, box[2] + 5, box[3] + 4)] if box else T.sel_rects(pt, self.speak[1], self.speak[2]):
                     p.fillRect(B(q), QColor("#1f4d3a" if self.night else "#c9f0d8"))
             s = self.selection_on(i, pt)
             if s:

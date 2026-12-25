@@ -11,9 +11,9 @@ DEFAULTS = {
     "colors": {"highlight": "#ffd23f", "line": "#c2410c", "text": "#1b2430", "pen": "#1d5fb4", "note": "#ffd23f"},
     "pen_width": 2.0, "text_size": 12.0, "author": "", "restore": True, "linked": False, "side_width": 300,
     "panel_width": 280, "right_width": 330, "last_dir": "", "voice": "af_heart", "voice_speed": 1.0, "say": {},
-    "read": {"citations": True, "abbreviations": True, "equations": "words", "captions": True, "references": False, "formulas": True},
+    "read": {"citations": True, "abbreviations": True, "equations": "smart", "captions": "full", "references": False, "formulas": True},
     "check_updates": False, "last_check": 0, "skip_version": "", "markup": "underline", "shape": "rect",
-    "snap": "text", "sash": 0.5, "figdpi": 600,
+    "snap": "text", "sash": 0.5, "figdpi": 600, "libraries": [], "listened": {}, "queue": [], "queue_quick": False, "version": "",
 }
 
 
@@ -28,6 +28,10 @@ def folder():
         d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "paperglide")
     os.makedirs(d, exist_ok=True)
     return d
+
+
+def kept_copy():
+    return os.path.join(folder(), "settings before going back.json")
 
 
 def write_atomic(path, text):
@@ -53,6 +57,25 @@ class Settings(dict):
                         self[k] = v
         except (OSError, ValueError):
             pass
+        self._migrate()
+
+    def _migrate(self):
+        """Brings the settings of an earlier version up to date, and what it did not know back from the copy made before going back."""
+        r = self["read"]
+        if isinstance(r.get("captions"), bool):
+            r["captions"] = "full" if r["captions"] else "none"
+        if not self["version"]:                                # written by 1.2 or earlier
+            r["equations"] = {"words": "smart", "skip": "announce"}.get(r["equations"], r["equations"])
+            try:
+                with open(kept_copy(), encoding="utf-8") as fh:
+                    old = json.load(fh)
+                for k in ("libraries", "listened", "queue", "queue_quick"):
+                    if type(old.get(k)) is type(DEFAULTS[k]) and not self[k]:
+                        self[k] = old[k]
+            except (OSError, ValueError, AttributeError):
+                pass
+        from . import __version__
+        self["version"] = __version__
 
     def save(self):
         try:

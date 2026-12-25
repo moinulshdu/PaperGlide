@@ -1,6 +1,8 @@
 """Equations in words. A PDF only knows where each sign stands, so the structure is read from the positions."""
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from . import words as W
@@ -220,7 +222,7 @@ def _read(cs, depth=0):
                 prev = toks[i - 1] if i else None
                 if t in _OPEN:
                     near = prev and prev[2] in ("var", "func") and i + 2 < len(toks) and nxt in ("var",) and toks[i + 2][0] in _CLOSE
-                    near = near or prev and prev[2] == "func"
+                    near = (near or prev and prev[2] == "func") and t != "["
                     out.append("the average of" if t == "\u27e8" else "of" if near else ", open bracket,")
                     fences.append("near" if near or t == "\u27e8" else "")
                 elif t in _CLOSE:
@@ -243,6 +245,15 @@ def _read(cs, depth=0):
             out[-1] = out[-1].rstrip(",") + _power(_read(last[4], depth + 1)) + ("," if out[-1].endswith(",") else "")
         k = j + 1
     return " ".join(out)
+
+
+CONC = re.compile(r",?\s*open bracket, ([A-Z](?: (?:[A-Z]|sub [\w]+|[A-Z][a-z]))*), close bracket(?:,? sub (T|B|zero|eq|total|free|bound)\b)?,?")
+
+
+def _concentration(m):
+    """[L] in chemistry."""
+    k = {"T": "total ", "B": "bound ", "zero": "initial ", "eq": "equilibrium ", None: ""}.get(m.group(2), (m.group(2) or "") + " ")
+    return " the %sconcentration of %s" % (k, m.group(1))
 
 
 def speak(pt, idx):
@@ -280,5 +291,79 @@ def speak(pt, idx):
     for a, b in ((" ,", ","), (",,", ","), (", ,", ","), ("of ,", "of"), (", of", " of"), (", equals", " equals"), (", plus", " plus"), (", minus", " minus"), (", over", " over")):
         while a in t:
             t = t.replace(a, b)
-    t = t.replace("equals, open", "equals open").strip(" ,")
+    t = t.replace("equals, open", "equals open")
+    t = CONC.sub(_concentration, t)
+    t = re.sub(r",?\s*open bracket, [a-z]+(?:-[a-z]+)?(?: [A-H])?, close bracket(?=(?:,|\s)*(?:open bracket|$))", "", t)      # equation numbers (1a)
+    t = re.sub(r"\s+,", ",", " ".join(t.split())).strip(" ,")
     return t or None
+
+
+# ------------------------------------------------------------------ like a person
+_AFTER_OP = {"equals", "plus", "minus", "over", "of", "times", "to", "from", "than", "is", "open", "approximately", "about", "by", "log", "sine", "cosine", "tangent", "logarithm"}
+_POWER = {"squared", "cubed", "to"}
+_OPS = {"equals", "plus", "minus", "over", "times", "is", "to", "squared", "cubed", "from", "divided"}
+
+
+def plain(t):
+    """The exact words made shorter, the way one says a short formula: pauses in place of brackets, "times" where nothing is printed."""
+    t = t.replace("all over", "over")
+    t = re.sub(r"([\w,]) E to the", lambda m: m.group(0) if m.group(1) == "," else m.group(1) + " times E to the", t)
+    t = re.sub(r"(^|equals |plus |minus |over |of |times |bracket, )the fraction ", r"\1", t).replace("the fraction ", "times ")
+    t = re.sub(r"\bsub ((?:zero|one|two|three|four|five|six|seven|eight|nine|ten|[A-Za-z]+)\b)", r"\1", t)
+    w, out = t.replace(",", " , ").split(), []
+    prev = lambda: next((q for q in reversed(out) if q != ","), "")
+    operand = lambda: prev() and prev() not in _AFTER_OP
+    k = 0
+    while k < len(w):
+        q = w[k]
+        if q == "open" and w[k + 1:k + 2] == ["bracket"]:
+            if operand():
+                out += [",", "times"]
+            k += 2
+            while w[k:k + 1] == [","]:
+                k += 1
+            continue
+        if q == "close" and w[k + 1:k + 2] == ["bracket"]:
+            k += 2
+            while w[k:k + 1] == [","]:
+                k += 1
+            nx = w[k] if k < len(w) else ""
+            out.append(",")
+            if nx in _POWER:
+                out.append("all")
+            elif nx and nx not in _OPS and nx not in ("open", "close"):
+                out.append("times")
+            continue
+        if q == "the" and operand() and prev() != "all":
+            out.append("times")
+        out.append(q)
+        k += 1
+    t = " ".join(out)
+    t = re.sub(r"(?:\s*,)+", ",", t)
+    t = re.sub(r"\b(over|equals|plus|minus|times|of),", r"\1", t)
+    t = re.sub(r"(?:times )+times", "times", t)
+    return t.strip(" ,")
+
+
+def doubtful(t, equals):
+    """True when the words cannot be right: better to say nothing than something wrong."""
+    w = t.replace(",", " ").split()
+    if not w or w[0] in ("equals", "over", "times", "plus") or w[-1] in ("equals", "over", "of", "plus", "minus", "times", "sub", "the"):
+        return True
+    if t.count("open bracket") != t.count("close bracket") or re.search(r"\bequals (?:equals|all|over)\b", t.replace(",", "")):
+        return True
+    if re.search(r"(?:\b[A-Z]\b ?){7}", t) or t.count("equal") < equals:
+        return True
+    return False
+
+
+def parts(t):
+    """An exact reading in pieces, for reading it slowly."""
+    q = re.split(r",?\s+(?=(?:equals|all over|plus the|minus the|over the)\b)", t)
+    out = []
+    for x in (x.strip(" ,") for x in q):
+        if out and re.search(r"\bfrom [\w ]{1,12}$", out[-1]):        # "from i equals one" stays together
+            out[-1] += " " + x
+        elif x:
+            out.append(x)
+    return out

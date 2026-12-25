@@ -54,4 +54,8 @@ if sys.platform == "darwin":
         "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication", "NSRequiresAquaSystemAppearance": False, "LSMinimumSystemVersion": "15.0",
         "LSApplicationCategoryType": "public.app-category.productivity",
         "CFBundleDocumentTypes": [{"CFBundleTypeName": "PDF document", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate",
-                                   "LSItemContentTypes": ["com.adobe.pdf"]}]})
+                                   "LSItemContentTypes": ["com.adobe.pdf"]},
+                                  {"CFBundleTypeName": "PaperGlide word library", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Owner",
+                                   "LSItemContentTypes": ["io.github.moinulshdu.paperglide.words"]}],
+        "UTExportedTypeDeclarations": [{"UTTypeIdentifier": "io.github.moinulshdu.paperglide.words", "UTTypeDescription": "PaperGlide word library",
+                                        "UTTypeConformsTo": ["public.utf8-plain-text"], "UTTypeTagSpecification": {"public.filename-extension": ["pgwords"]}}]})

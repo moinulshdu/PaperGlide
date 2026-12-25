@@ -15,10 +15,11 @@ PY
 
 # ---- .deb
 D="$WORK/deb"
-mkdir -p "$D/DEBIAN" "$D/opt" "$D/usr/bin" "$D/usr/share/applications" "$D/usr/share/icons/hicolor/512x512/apps" "$D/usr/share/doc/paperglide"
+mkdir -p "$D/DEBIAN" "$D/opt" "$D/usr/bin" "$D/usr/share/applications" "$D/usr/share/icons/hicolor/512x512/apps" "$D/usr/share/doc/paperglide" "$D/usr/share/mime/packages"
 cp -a "$DIST/PaperGlide" "$D/opt/paperglide"
 ln -s /opt/paperglide/PaperGlide "$D/usr/bin/paperglide"
 cp "$HERE/paperglide.desktop" "$D/usr/share/applications/"
+cp "$HERE/paperglide-words.xml" "$D/usr/share/mime/packages/"
 cp "$WORK/icon.png" "$D/usr/share/icons/hicolor/512x512/apps/paperglide.png"
 cp "$ROOT/LICENSE" "$D/usr/share/doc/paperglide/copyright"
 cat > "$D/DEBIAN/control" <<EOF

@@ -250,6 +250,8 @@ def selftest(out=None):
             assert not getattr(sys, "frozen", False), "the natural voice is missing"
             return "not installed"
         r = science.Reader({"NC": "nanocrystal"})
+        from . import collect, library, wordwindows  # noqa: F401
+        assert len(library.Shelf("", []).words({}).sounds) > 200, "the Chemistry library is missing"
         t = science.polish("".join(q[0] for q in r.say("NCs are stable;\ue00014,243\ue001 they are 3 nm wide.")))
         assert t == "nanocrystals are stable; they are three nanometers wide.", t
         a = voice.Voice().make(t)

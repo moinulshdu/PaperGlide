@@ -215,7 +215,7 @@ def test_reads_like_a_scientist(win):
     assert "nanocrystals have found use as fluorescent probes in neuroscience applications; one goal" in t          # citation 14,243 is skipped
     assert "fourteen thousand two hundred forty-three particles" in t                                                 # a real number is not
     for q in ("Figure three A", "three point two nanometer cadmium selenide nanocrystals", "times ten to the fifth", "twenty-five degrees Celsius", "titanium dioxide",
-              "E sub G equals E bulk plus the fraction", "A nanocrystal of this size", "grams per cubic centimeter", "chloride ions"):
+              "E G equals E bulk plus", "A nanocrystal of this size", "grams per cubic centimeter", "chloride ions"):
         assert q in t, (q, t)
     r = science.Reader(ab, {"NC": "tiny crystal"}, dict(citations=False))
     assert "tiny crystals" in science.polish("".join(x[0] for x in r.say("The NCs glow")))
@@ -302,3 +302,375 @@ def test_typing_on_the_page(win):
     v._editor.commit()
     assert win.doc.annots[-1]["text"] == "Hello"
     win.doc.undo()
+
+
+def test_letters_of_size_one(win, tmp_path):
+    """Many journals write "size 1" and enlarge the letters with a matrix."""
+    f = str(tmp_path / "one.pdf")
+    pdf = pikepdf.new()
+    pdf.add_blank_page(page_size=(400, 400))
+    pg = pdf.pages[0]
+    pg.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica)))
+    pg.Contents = pdf.make_stream(b"BT /F1 1 Tf 11 0 0 11 40 300 Tm (Langmuir isotherms) Tj 7 0 0 7 140 297 Tm (max) Tj ET")
+    pdf.save(f)
+    win.eng.register(960, f)
+    pt = win.eng.call(lambda e, j: e.text(960, 0))
+    k = [i for i, c in enumerate(pt.chars) if not c.isspace()]
+    assert abs(pt.size[k[0]] - 11) < .01 and abs(pt.size[k[-1]] - 7) < .01
+    win.eng.call(lambda e, j: e.drop(960))
+
+
+def _said(r, t):
+    from paperglide import science
+    return science.polish("".join(x[0] for x in r.say(t))).replace("\u2063", "")
+
+
+def test_chemistry_words():
+    from paperglide import science
+    r = science.Reader()
+    for a, b in (("sizes and/or shapes", "sizes and or shapes"), ("CdSe/CdS core/shell", "cadmium selenide, cadmium sulfide core-shell"), ("CsPbX\ue0023\ue003 films", "cesium lead halide films"),
+                 ("Cd(oleate)\ue0022\ue003 salts", "cadmium oleate salts"), ("given by [L] here", "given by the concentration of L here"), ("less than 10 nJ of heat", "less than ten nanojoules of heat")):
+        assert _said(r, a) == b, (a, _said(r, a))
+
+
+def test_writing_sounds():
+    from paperglide import library as L
+    from paperglide.pronounce import Speller
+    s = Speller()
+    assert L.spelled("LANG-myoor") == "l\u02c8\u00e6\u014bmj\u028a\u0279" and L.respell("l\u02c8\u00e6\u014bmj\u02cc\u028a\u0279") == "LANG-myoor"
+    assert L.is_spelling("ZWIT-er-eye-ON-ik") and not L.is_spelling("NMR-active") and not L.is_spelling("core-shell")
+    assert L.spelled("LANG-myoor") in s.sounds(L.marked("the LANG-myoor isotherm"))
+    good = 0
+    words = [w for w in s.d if isinstance(s.d[w], str) and w.islower() and w.isalpha() and len(w) > 6][::97]
+    flat = lambda p: "".join({"\u027e": "t", "\u1d7b": "\u026a", "\u028c": "\u0259", "\u025c": "\u0259", "\u1d4a": "\u0259"}.get(c, c) for c in p if c not in "\u02c8\u02cc")
+    for w in words:
+        good += flat(L.spelled(L.respell(s.d[w]))) == flat(s.d[w])
+    assert good > .97 * len(words)
+
+
+def test_library_files(tmp_path):
+    from paperglide import library as L
+    lib = L.Library("Nano", "Me", 3, "x", [L.term("Langmuir", "LANG-myoor", "l\u02c8\u00e6\u014bmj\u028a\u0279", "word", True), L.term("CsPbX\ue0023\ue003", "cesium lead halide"), L.term("OLA", "oleylamine", "", "short")])
+    for e in (".pgwords", ".xlsx", ".csv"):
+        q = L.load(lib.save(str(tmp_path / ("Nano" + e))))
+        assert q.name == "Nano" and {t["term"]: (t["like"], t["sounds"], t["kind"], t["checked"]) for t in q.terms} == {t["term"]: (t["like"], t["sounds"], t["kind"], t["checked"]) for t in lib.terms}, e
+    assert L.load(str(tmp_path / "Nano.pgwords")).version == 3
+    for b in (b"", b"%PDF-1.7 \x00\x01", b"PK\x03\x04junk", b"PaperGlide word library, 9\n\nTerm\nx\n", b"hello"):
+        with pytest.raises(ValueError):
+            L.parse(b)
+    q = L.parse("word;say\nadatom;AD-at-uhm\n".encode(), "Lab", ".csv")
+    assert q.terms[0]["like"] == "AD-at-uhm"
+
+
+def test_library_order(tmp_path):
+    from paperglide import library as L, science
+    from paperglide.pronounce import Speller
+    order = []
+    sh = L.Shelf(str(tmp_path), order)
+    assert sh.names() == ["Chemistry.pgwords"] and len(sh.get("Chemistry.pgwords").terms) > 250
+    sh.add(L.Library("Mine", terms=[L.term("OLA", "oleylamine"), L.term("Langmuir", "", "l\u02c8a"), L.term("PL", "library meaning")]))
+    assert [q[0] for q in order] == ["Mine.pgwords", "Chemistry.pgwords"]
+    w = sh.words({"QD": "dot"})
+    assert w.sounds["langmuir"] == "l\u02c8a"
+    r = science.Reader({"PL": "photoluminescence"}, w)
+    assert _said(r, "the OLA and QDs of PL") == "the oleylamine and dots of photoluminescence"       # library, own words, and the paper before the library
+    s = Speller()
+    s.use(w.sounds)
+    assert s.word("Langmuirs") == "l\u02c8az" and s.word("Langmuir's") == "l\u02c8az"
+    sh.move("Mine.pgwords", 1)
+    assert sh.words({}).sounds["langmuir"] != "l\u02c8a"
+    sh.remove("Mine.pgwords")
+    assert sh.names() == ["Chemistry.pgwords"]
+
+
+def test_find_terms(win):
+    import threading
+    from paperglide import collect, library, speech
+    out = {}
+    paths = [os.path.join(HERE, "science.pdf"), os.path.join(HERE, "sample.pdf")]
+    t = threading.Thread(target=lambda: out.update(f=collect.look(win.eng, paths, speech._voice.speller(), library.Words({"NC": "nanocrystal"}), lambda *a: None, lambda: False)))
+    t.start()
+    t.join(60)
+    assert out["f"].papers == 2
+    assert all(q["term"] and q["like"] and q["where"] and q["papers"] for q in out["f"].rows())
+    f = collect.Found(speech._voice.speller())
+    f.add(["The zorbium and two zorbiums obey the Krastopol isotherm in PQX and Cd\ue0025\ue003Zz2 units. Zorbium is new."], "")
+    r = {q["term"]: q for q in f.rows()}
+    assert r["zorbium"]["uses"] == 3 and r["Krastopol"]["group"] == "word" and r["PQX"]["group"] == "short" and "nanocrystal" not in r
+
+
+def test_library_windows(win, monkeypatch):
+    from paperglide import library as L, wordwindows as Q
+    rows = [dict(term="Langmuir", like="LANG-myoor", sounds="", kind="word", group="word", papers=3, uses=5, where="the Langmuir isotherm", state="")]
+    g = win._terms(rows, "")
+    g._key("ok")
+    assert rows[0]["state"] == "done" and not g.m.rows
+    g._show("done")
+    g.m.setData(g.m.index(0, Q.LIKE), "LANG-myoor-uh")
+    assert rows[0]["sounds"].endswith("\u0259")
+    monkeypatch.setattr(Q.SaveLibrary, "exec", lambda s: 1)
+    g.save()
+    names = [lib.name for _, _, lib in win.shelf().all()]
+    assert "Nanocrystals" in names and win.words().sounds["langmuir"].endswith("\u0259")
+    lw = win.libraries()
+    lw.edit("Chemistry.pgwords")
+    lw._g._key("ok")
+    lw._g.save()
+    assert win.shelf().mine("Chemistry.pgwords") and win.shelf().get("Chemistry.pgwords").version == 2
+    for n in ("Chemistry.pgwords", "Nanocrystals.pgwords"):
+        win.shelf().remove(n)
+    lw.close()
+    g.reject()
+
+
+def test_only_our_libraries():
+    import json
+    from paperglide import updates
+    raw = "https://raw.githubusercontent.com/%s/main/libraries/" % updates.REPO
+    b = json.dumps([dict(name="A.pgwords", size=10, download_url=raw + "A.pgwords"), dict(name="README.md", size=10, download_url=raw + "README.md"), dict(name="B.pgwords", size=10, download_url="https://evil.example/B.pgwords")])
+    assert updates.libraries(b) == [(raw + "A.pgwords", "A")]
+
+
+def test_publisher_text_is_not_read(win, tmp_path):
+    """Headers, footers, page numbers, side stamps and credits; a sentence goes on over the page break."""
+    from paperglide import science
+    from paperglide.analysis import index_page
+    body = ["The nanocrystals were washed three times with a mixture of", "toluene and methanol before the titration was started at room", "temperature, and the isotherm was measured again in the year", "2015, 12 days later, with the same instrument and the same"]
+    nxt = ["ligand solution as before. The second result agrees with the", "first one within the error of the measurement of the heat."]
+    styles = [("J. Am. Chem. Soc. 2022, 144, 1234-1240", "https://doi.org/10.1021/jacs.2c01234", "1234"), ("Nature | Vol 600 | 2 December 2021 | 45", "www.nature.com/nature", "45"),
+              ("A. Author et al. / Journal of Crystal Growth 410 (2015) 1-9", "Contents lists available at ScienceDirect", "3 of 9"), ("Chem. Commun., 2022, 58, 13037 | 13037", "This journal is \\251 The Royal Society of Chemistry 2022", "Page 7")]
+    for n, (top, foot, num) in enumerate(styles):
+        f = str(tmp_path / ("p%d.pdf" % n))
+        pdf = pikepdf.new()
+        for k, lines in enumerate((body, nxt)):
+            pdf.add_blank_page(page_size=(500, 700))
+            pg = pdf.pages[k]
+            pg.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica, Encoding=pikepdf.Name.WinAnsiEncoding)))
+            c = "BT /F1 8 Tf 60 672 Td (%s) Tj ET BT /F1 8 Tf 60 22 Td (%s) Tj ET BT /F1 8 Tf 400 22 Td (%s) Tj ET BT /F1 7 Tf 0 1 -1 0 12 200 Tm (Downloaded by University Library on 5/17/2023) Tj ET " % (top, foot, num)
+            y0 = 200 if k == 0 else 640                # the paragraph ends at the bottom and goes on at the top
+            for j, t in enumerate(lines):
+                c += "BT /F1 11 Tf 60 %d Td (%s) Tj ET " % (y0 - 13 * j, t)
+            if k == 1:
+                c += "BT /F1 9 Tf 60 300 Td (Figure 3. Heat of each injection. Reprinted with permission from ref. 12.) Tj ET BT /F1 9 Tf 60 289 Td (Copyright 2020 American Chemical Society.) Tj ET"
+            pg.Contents = pdf.make_stream(c.encode("latin-1"))
+        pdf.save(f)
+        d = 970 + n
+        win.eng.register(d, f)
+        got = win.eng.call(lambda e, j: [(e.text(d, i), index_page(e, d, i, 2)) for i in (0, 1)])
+        r = science.Reader()
+        said = [" ".join(q["say"] for q in science.page_items(r, *got[i], got[1] if i == 0 else None, got[0] if i else None)) for i in (0, 1)]
+        t = " ".join(said)
+        assert "twenty fifteen, twelve days later, with the same instrument and the same ligand solution as before." in said[0], (n, said)
+        assert said[1].startswith("The second result") and "Heat of each injection." in said[1], (n, said)
+        for bad in ("Soc", "Vol", "Crystal", "Royal", "doi", "link", "Downloaded", "Library", "permission", "opyright", "Contents", "Author", "Page", "Commun", "forty-five", "Nature"):
+            assert bad not in t, (n, bad, t)
+        win.eng.call(lambda e, j: e.drop(d))
+
+
+def _reader(win, name, **kw):
+    """(items of the first page, reader) the way Read Aloud makes them"""
+    from paperglide import science
+    from paperglide.analysis import index_page
+    f = name if os.path.isabs(name) else os.path.join(HERE, name)
+    win.eng.register(990, f)
+    n = win.eng.call(lambda e, j: e.info(990))["pages"]
+    keep = {}
+
+    def get(i):
+        if not 0 <= i < n:
+            return None
+        if i not in keep:
+            keep[i] = win.eng.call(lambda e, j: (e.text(990, i), index_page(e, 990, i, n)))
+        return keep[i]
+    r = science.Reader({}, None, kw)
+    r.fetch = get
+    items = [science.page_items(r, *get(i), get(i + 1), get(i - 1)) for i in range(n)]
+    win.eng.call(lambda e, j: e.drop(990))
+    return items
+
+
+def test_equations_like_a_person(win):
+    from paperglide import mathspeak as M
+    assert M.plain("K sub A one equals the fraction theta sub one, all over open bracket, one minus theta sub one, close bracket the concentration of L") == \
+        "K A one equals theta one, over one minus theta one, times the concentration of L"
+    assert M.plain("V equals open bracket, one plus X, close bracket squared") == "V equals one plus X, all squared"
+    assert M.doubtful("equals two", 1) and M.doubtful("A equals", 1) and M.doubtful("A B C D E F G H equals two", 1) and not M.doubtful("A equals two", 1)
+    assert M.parts("P equals the sum from I equals one to N of X plus the fraction one, all over two") == ["P", "equals the sum from I equals one to N of X", "plus the fraction one", "all over two"]
+    said = [i["say"] for i in _reader(win, "equations.pdf")[0] if i["kind"] == "equation"]
+    assert len(said) == 3 and all(s.startswith("Equation ") and "please look at the page" in s for s in said)
+    said = [i["say"] for i in _reader(win, "equations.pdf", equations="announce")[0] if i["kind"] == "equation"]
+    assert said == ["Equation one is shown on the page.", "Equation two is shown on the page.", "Equation three is shown on the page."]
+    full = [i["say"] for i in _reader(win, "equations.pdf", equations="words")[0] if i["kind"] == "equation"]
+    assert "open bracket" in full[0] and all(len(s) > 90 for s in full)
+
+
+def test_figures_are_read_once_and_in_place(win, tmp_path):
+    """The caption follows the paragraph that mentions the figure, by panels, without the credit."""
+    f = str(tmp_path / "fig.pdf")
+    pdf = pikepdf.new()
+    texts = [[(640, 11, "The heat was measured for each injection, as shown in Fig. 1, and the"), (627, 11, "result was the same for all of the samples that we have looked at."),
+              (590, 11, "A second paragraph stands here, and it comes after the first figure."), (577, 11, "Fig. 1 is mentioned again, but its caption is not read a second time.")],
+             [(300, 8, "Fig. 1 (A) Diagram of the instrument. (B-D) Heat of each injection at"), (290, 8, "room temperature giving 20 sites . Reprinted with permission from ref. 12."), (280, 8, "Copyright 2020 American Chemical Society."),
+              (600, 11, "This page has some more text about the experiment and the result."), (587, 11, "Table 2 lists all of the numbers that were found in this study.")]]
+    for lines in texts:
+        pdf.add_blank_page(page_size=(500, 700))
+        pg = pdf.pages[-1]
+        pg.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica)))
+        pg.Contents = pdf.make_stream((" ".join("BT /F1 %d Tf 60 %d Td (%s) Tj ET" % (z, y, t.replace("(", "\\(").replace(")", "\\)")) for y, z, t in lines) + " 60 320 300 120 re S").encode())
+    pdf.save(f)
+    a, b = _reader(win, f)
+    t = [i["say"] for i in a]
+    k = next(k for k, s in enumerate(t) if s.startswith("Figure one."))
+    assert t[k] == "Figure one. Panel A: Diagram of the instrument." and t[k + 1] == "Panels B to D: Heat of each injection at room temperature giving twenty sites. End of figure."
+    assert t[k - 1].startswith("The heat was measured") and t[k + 2].startswith("A second paragraph") and a[k]["page"] == 1
+    assert not any("Panel" in i["say"] or "ermission" in i["say"] for i in b)
+    for how, want in (("name", "Figure one is on page two."), ("first", "Figure one. Panel A: Diagram of the instrument. End of figure.")):
+        got = [i["say"] for i in _reader(win, f, captions=how)[0] if i["kind"] == "caption"]
+        assert got == [want], got
+    assert not any(i["kind"] == "caption" for p in _reader(win, f, captions="none") for i in p)
+
+
+def test_not_every_fig_is_a_caption():
+    from paperglide.analysis import starts_caption
+    t = "Fig. 4. Among several ligands that were tried,"
+    assert starts_caption(t, None, 50, 100, 9) and not starts_caption(t, (50, 98, 9, "as illustrated in"), 50, 100, 9) and starts_caption(t, (50, 98, 9, "The paragraph ends."), 50, 100, 9)
+
+
+@pytest.fixture
+def quiet(monkeypatch):
+    import numpy as np
+    from paperglide import speech, voice
+    monkeypatch.setattr(voice, "available", lambda: True)
+    monkeypatch.setattr(speech.V, "available", lambda: True)
+    monkeypatch.setattr(speech._voice, "make", lambda t, v="", s=1.0, sounds="": np.zeros(int(24000 * len(t) / 15), np.float32) + .01)
+    monkeypatch.setenv("PAPERGLIDE_SILENT", "30")
+
+
+def _wait(f, s=30):
+    from PySide6.QtWidgets import QApplication
+    t = time.time()
+    while not f():
+        assert time.time() - t < s
+        QApplication.processEvents()
+        time.sleep(.004)
+
+
+def test_listening_tools(win, quiet, tmp_path):
+    import shutil
+    f = str(tmp_path / "heard.pdf")
+    shutil.copyfile(os.path.join(HERE, "science.pdf"), f)
+    d = win.open_files([f])
+    _wait(lambda: d.ready and win.doc is d and d.index.done)
+    win.set["listened"].clear()
+    win.read_aloud(0, 0)
+    r = win.reader
+    _wait(lambda: len(r.done) >= 2)
+    n = len(d.annots)
+    r.mark("#ffd23f")
+    _wait(lambda: len(d.annots) == n + 1)
+    assert d.annots[-1]["kind"] == "highlight" and d.annots[-1]["quote"]
+    a, b = r.left()
+    assert 0 <= a <= b < 900
+    here = r._at()
+    r.section(1)
+    _wait(lambda: win.reader.now is not None)
+    assert win.reader.now["kind"] == "head" and win.reader._at() > here
+    r.stop_in("section")
+    _wait(lambda: not r.on)
+    p, c, head = win.set["listened"][d.path]
+    win.view.jump(0, 0)
+    win.read_aloud()                                           # the same page: it simply goes on
+    _wait(lambda: win.reader.now is not None)
+    assert win.reader.now["b"] > c and win.reader.now["say"].rstrip(".") == head
+    win.reader.stop_in(0)
+    _wait(lambda: not win.reader.on)
+    win.quick_listen()
+    got = []
+    win.reader.said.connect(got.append)
+    _wait(lambda: not win.reader.on)
+    assert got and len(got) < 12
+    d.undo()
+
+
+def test_listening_list(win, quiet, tmp_path):
+    import shutil
+    from paperglide.listwindows import QueueDialog
+    fs = [str(tmp_path / n) for n in ("a one.pdf", "b two.pdf")]
+    for f in fs:
+        shutil.copyfile(os.path.join(HERE, "equations.pdf"), f)
+    g = QueueDialog(win, fs, [], False)
+    assert g.paths() == fs
+    g.l.setCurrentRow(1)
+    g._move(-1)
+    assert g.paths() == fs[::-1]
+    win.set["queue"], win.set["queue_quick"] = fs, False
+    win._listen_to(fs[0], True)
+    _wait(lambda: win.doc.path == fs[1] and win.reader.on and win.reader.now is not None, 40)
+    _wait(lambda: not win.reader.on, 40)
+    assert not win._queue_on
+    win.set["queue"] = []
+
+
+def test_compare_two_versions(win, tmp_path):
+    from paperglide import compare
+    names = []
+    for n, words in enumerate(("The samples were heated to 280 degrees for five min- utes in air and then cooled down slowly.", "The samples were heated to 290 degrees for five minutes in air and then washed and cooled down slowly.")):
+        f = str(tmp_path / ("v%d.pdf" % n))
+        pdf = pikepdf.new()
+        for p in range(2):
+            pdf.add_blank_page(page_size=(500, 700))
+            pg = pdf.pages[-1]
+            pg.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica)))
+            w = words if p == 0 else "Nothing was changed on the second page of this short text."
+            pg.Contents = pdf.make_stream(("BT /F1 9 Tf 60 500 Td (%s) Tj ET BT /F1 9 Tf 240 20 Td (%d) Tj ET" % (w, p + 1 + 4 * n)).encode())
+        pdf.save(f)
+        names.append(f)
+    win.compare(*names)
+    _wait(lambda: getattr(win, "_cmp", None))
+    c = win._cmp["c"]
+    assert [(q["kind"], q["old"], q["new"]) for q in c] == [("changed", "280", "290"), ("added", "", "washed and")]
+    assert c[0]["old_rects"][0] and c[0]["new_rects"][0] and win.pane[0].view.changes and win.pane[1].view.doc.path == names[1]
+    win.go_change(1)
+    win.save_changes(str(tmp_path / "c.xlsx"))
+    assert os.path.getsize(str(tmp_path / "c.xlsx")) > 800 and len(compare.rows(c)) == 3
+    win.end_compare()
+    assert win.pane[0].view.changes is None
+    win.set_split("none")
+
+
+def test_notes_table(win, tmp_path):
+    import csv
+    d = win.doc
+    d.add(dict(page=0, kind="highlight", color="#ffd23f", quads=[(60, 190, 200, 201)], quote="heated", note="how fast?"))
+    f = str(tmp_path / "t.csv")
+    win.export_table(f)
+    _wait(lambda: os.path.isfile(f))
+    rows = list(csv.reader(open(f, encoding="utf-8-sig")))
+    assert rows[0][:3] == ["Paper", "File", "Page"] and any(r[4] == "heated" and r[5] == "how fast?" and r[6] == "yellow" for r in rows[1:])
+    win.export_table(str(tmp_path / "t.xlsx"))
+    _wait(lambda: os.path.isfile(str(tmp_path / "t.xlsx")))
+    d.undo()
+
+
+def test_going_back(win, tmp_path, monkeypatch):
+    import json
+    from paperglide import settings, updates
+    rel = lambda v, **k: dict(dict(tag_name="v" + v, body="x", html_url="https://evil.example", published_at="2026-01-02T00:00:00Z", assets=[
+        dict(name="PaperGlide-%s-Windows-Setup.exe" % v, size=5, browser_download_url=updates.FROM + "v%s/PaperGlide-%s-Windows-Setup.exe" % (v, v))]), **k)
+    b = json.dumps([rel("1.0.0"), rel("1.1.0"), rel("9.0.0", draft=True), rel("8.0.0", prerelease=True), rel("0.9", assets=[])])
+    assert [r["version"] for r in updates.versions(b, "windows")] == ["1.1.0", "1.0.0"] and updates.versions(b, "mac") == []
+    monkeypatch.setenv("PAPERGLIDE_HOME", str(tmp_path))
+    s = settings.Settings()
+    s["libraries"], s["voice"] = [["Mine.pgwords", True]], "af_bella"
+    s["listened"] = {"a.pdf": [3, 5, "x"]}
+    s.save()
+    import shutil
+    shutil.copyfile(s.path, settings.kept_copy())
+    updates.for_older(s.path)
+    old = json.load(open(s.path, encoding="utf-8"))
+    assert old["read"]["equations"] == "words" and old["read"]["captions"] is True and "version" not in old
+    for k in ("libraries", "listened", "queue"):              # an earlier version forgets what it does not know
+        old.pop(k, None)
+    json.dump(old, open(s.path, "w", encoding="utf-8"))
+    t = settings.Settings()
+    assert t["libraries"] == [["Mine.pgwords", True]] and t["listened"] and t["voice"] == "af_bella" and t["read"]["equations"] == "smart" and t["read"]["captions"] == "full"

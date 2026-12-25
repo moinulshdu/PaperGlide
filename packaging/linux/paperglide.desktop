@@ -7,5 +7,5 @@ Exec=paperglide %F
 Icon=paperglide
 Terminal=false
 Categories=Office;Viewer;
-MimeType=application/pdf;
+MimeType=application/pdf;application/x-paperglide-words;
 StartupWMClass=paperglide
