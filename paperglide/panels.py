@@ -60,6 +60,10 @@ class _Tree(QTreeWidget):
 
 class Contents(Panel):
     go = Signal(int, float)
+    addHere = Signal()
+    saveDoc = Signal()
+    _filling = False
+    _focus = None
 
     def __init__(self, settings):
         super().__init__("Contents", settings)
@@ -79,24 +83,169 @@ class Contents(Panel):
         self.lay.addWidget(self.note)
         self.items = []
         self._sig = None
+        self.edit = False
+        th = settings["theme"]
+        self.b_edit = tool_button("pen", "Edit the contents", th, True, 30, isize=17)
+        self.b_edit.toggled.connect(self.set_edit)
+        self.add_head(self.b_edit)
+        self.bar = QFrame()
+        row = QHBoxLayout(self.bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(1)
+        self.btn = {}
+        for k, ic, tip in (("add", "plus", "Add the place you are reading"), ("less", "less", "One level up"), ("inside", "inside", "One level down, as a subsection"),
+                           ("above", "above", "Move up"), ("below", "below", "Move down"), ("trash", "trash", "Delete from the contents")):
+            b = tool_button(ic, tip, th, size=34, isize=18)
+            b.clicked.connect(lambda _=False, k=k: self.change(k))
+            row.addWidget(b)
+            self.btn[k] = b
+        row.addStretch()
+        self.lay.insertWidget(1, self.bar)
+        self.b_save = QPushButton("Save contents in the PDF", objectName="primary")
+        self.b_save.clicked.connect(self.saveDoc)
+        self.lay.addWidget(self.b_save)
+        self.bar.hide()
+        self.b_save.hide()
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._menu)
+        self.tree.itemChanged.connect(self._renamed)
+
+    # ---- changing the contents
+    def set_edit(self, on):
+        self.edit = on
+        if self.b_edit.isChecked() != on:
+            self.b_edit.setChecked(on)
+        self.bar.setVisible(on)
+        self.b_save.setVisible(on)
+        self._sig = None
+        self.fill()
+
+    def _index_of(self, it):
+        return next((k for k, r in enumerate(self.items) if r[2] is it), None) if it else None
+
+    def _branch(self, rows, k):
+        """The item with everything below it."""
+        e = k + 1
+        while e < len(rows) and rows[e][0] > rows[k][0]:
+            e += 1
+        return e
+
+    def add_entry(self, title, page, y, level=0):
+        """Puts a new entry where it belongs in reading order."""
+        d = self.doc
+        rows = d.contents()
+        k = len(rows)
+        while k and (rows[k - 1][2], rows[k - 1][3]) > (page, y):
+            k -= 1
+        rows.insert(k, (level, title, page, y))
+        d.set_contents(rows)
+        self._focus = k
+        self._sig = None
+        self.fill()
+
+    def change(self, k):
+        d = self.doc
+        if not d or not d.ready:
+            return
+        if k == "add":
+            return self.addHere.emit()
+        i = self._index_of(self.tree.currentItem())
+        if i is None:
+            return
+        rows = d.contents()
+        e = self._branch(rows, i)
+        part = rows[i:e]
+        if k == "trash":
+            up = [(max(rows[i][0], r[0] - 1), *r[1:]) for r in part[1:]]
+            rows[i:e] = up
+            i = min(i, len(rows) - 1)
+        elif k in ("less", "inside"):
+            s = -1 if k == "less" else 1
+            if s < 0 and rows[i][0] == 0 or s > 0 and (i == 0 or rows[i][0] > rows[i - 1][0]):
+                return
+            rows[i:e] = [(r[0] + s, *r[1:]) for r in part]
+        elif k == "above":
+            j = i - 1
+            while j >= 0 and rows[j][0] > rows[i][0]:
+                j -= 1
+            if j < 0 or rows[j][0] < rows[i][0]:
+                return
+            rows[j:e] = part + rows[j:i]
+            i = j
+        elif k == "below":
+            if e >= len(rows) or rows[e][0] < rows[i][0]:
+                return
+            f = self._branch(rows, e)
+            rows[i:f] = rows[e:f] + part
+            i += f - e
+        d.set_contents(rows)
+        self._focus = i
+        self._sig = None
+        self.fill()
+
+    def _renamed(self, it, col):
+        i = self._index_of(it)
+        if col or i is None or self._filling:
+            return
+        rows = self.doc.contents()
+        t = " ".join(it.text(0).split())
+        if t and t != rows[i][1]:
+            rows[i] = (rows[i][0], t, *rows[i][2:])
+            self._focus = i
+            self._sig = None
+            QTimer.singleShot(0, lambda: (self.doc.set_contents(rows), self.fill()))
+
+    def rename(self):
+        it = self.tree.currentItem()
+        if it:
+            if not self.edit:
+                i = self._index_of(it)
+                self.set_edit(True)
+                it = self.items[i][2]
+                self.tree.setCurrentItem(it)
+            self.tree.editItem(it, 0)
+
+    def _menu(self, pos):
+        it = self.tree.itemAt(pos)
+        m = QMenu(self)
+        if it:
+            self.tree.setCurrentItem(it)
+            m.addAction("Rename", self.rename)
+            for k, n in (("less", "One Level Up"), ("inside", "One Level Down"), ("above", "Move Up"), ("below", "Move Down"), ("trash", "Delete")):
+                m.addAction(n, lambda k=k: self.change(k))
+            m.addSeparator()
+        m.addAction("Add the Place You Are Reading", self.addHere)
+        m.addAction("Edit the Contents", lambda: self.set_edit(True))
+        m.exec(self.tree.viewport().mapToGlobal(pos))
 
     def set_document(self, doc):
+        if doc is not self.doc and self.edit:
+            self.set_edit(False)
         self.doc = doc
         self._sig = None
+        self._focus = None
         self.fill()
 
     def fill(self):
         d = self.doc
         rows = []
         if d and d.ready and d.outline is not None:
-            rows = [r for r in d.outline if r[2] is not None and r[2] >= 0] or d.index.headings()
-        sig = (d.id if d else 0, tuple((r[1], r[2]) for r in rows))
+            rows = d.contents()
+        elif d and d.ready and d.toc is not None:
+            rows = d.contents()
+        sig = (d.id if d else 0, tuple(rows))
         busy = bool(d and d.ready and not rows and not d.index.done)
-        self.note.setText("" if rows else "Looking for headings\u2026" if busy else "No sections were found in this PDF." if d and d.ready else "")
-        self.note.setVisible(not rows)
+        self.note.setText("" if rows else "Looking for headings\u2026" if busy else "No sections were found in this PDF. Click the pen above to make your own contents." if d and d.ready else "")
+        if rows and self.edit:
+            self.note.setText({"found": "This PDF has no contents of its own. These headings were found in the text. ", "file": "", "own": ""}[d.contents_source()]
+                              + "Double-click a title to rename it. Select text on the page and choose Add to contents.")
+        self.note.setVisible(not rows or self.edit)
         if sig == self._sig:
             return
         self._sig = sig
+        self._filling = True
+        keep = self._focus if self._focus is not None else None
+        self._focus = None
         self.tree.clear()
         self.items = []
         stack = []
@@ -106,18 +255,26 @@ class Contents(Panel):
             it.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             it.setData(0, ROLE, (page, y))
             it.setForeground(1, QColor(self.t["soft"]))
+            if self.edit:
+                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
             while stack and stack[-1][0] >= level:
                 stack.pop()
             (stack[-1][1].addChild if stack else self.tree.addTopLevelItem)(it)
             stack.append((level, it))
             self.items.append((page, y, it))
-        self.tree.expandToDepth(1 if len(rows) < 250 else 0)
+        self.tree.expandAll() if self.edit else self.tree.expandToDepth(1 if len(rows) < 250 else 0)
+        self._filling = False
+        if keep is not None and 0 <= keep < len(self.items):
+            self.tree.setCurrentItem(self.items[keep][2])
+            self.tree.scrollToItem(self.items[keep][2])
 
     def _click(self, it, _=0):
         self.go.emit(*it.data(0, ROLE))
 
     def follow(self, page, y):
         """Mark the section that is being read."""
+        if self.edit:
+            return                          # the marked row is the one being changed
         cur = self._at(page, y)
         if cur is not None and cur is not self.tree.currentItem():
             self.tree.blockSignals(True)

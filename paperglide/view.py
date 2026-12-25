@@ -1383,6 +1383,8 @@ class PageView(QAbstractScrollArea):
             self.viewport().update()
         elif k in (K.Key_Down, K.Key_Up):
             self.smooth_to((self._target if self._target is not None else v.value()) + (70 if k == K.Key_Down else -70))
+        elif k == K.Key_Space and self.speak is not None:
+            e.ignore()                               # pauses Read Aloud
         elif k in (K.Key_Space, K.Key_PageDown, K.Key_PageUp):
             up = k == K.Key_PageUp or (k == K.Key_Space and e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
             self.smooth_to((self._target if self._target is not None else v.value()) + (-1 if up else 1) * (self.viewport().height() - 60))

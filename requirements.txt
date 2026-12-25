@@ -6,6 +6,9 @@ pypdfium2>=5.0
 pikepdf>=9.8
 numpy>=1.26
 Pillow>=10.0
+# Optional: the natural voice and audio files
+onnxruntime>=1.18
+soundfile>=0.12
 # Optional: text recognition in scanned pages
 rapidocr-onnxruntime>=1.4.4; python_version < "3.13"
 pyobjc-framework-Cocoa; sys_platform == "darwin"

@@ -9,7 +9,7 @@ import numpy as np
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
-                               QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget)
 
 from .paint import smooth
 from .theme import THEMES
@@ -366,294 +366,172 @@ def _col(k):
     return s
 
 
-# ---------------------------------------------------------------- graph reader
-class GraphPic(QWidget):
-    clicked = Signal(float, float)
+# ---------------------------------------------------------------- updates
+class UpdateDialog(QDialog):
+    """A newer version: what is new, and the choice."""
 
-    def __init__(self, img):
-        super().__init__()
-        self.im, self.k = img, 1.0
-        self.marks, self.points = {}, []
-        self.setCursor(Qt.CursorShape.CrossCursor)
-        self.setMouseTracking(True)
-        self.setAccessibleName("Graph")
-        self.at = None
-
-    def zoom(self, k):
-        self.k = max(.15, min(6, k))
-        self.setFixedSize(int(self.im.width() * self.k), int(self.im.height() * self.k))
-        self.update()
-
-    def mouseMoveEvent(self, e):
-        self.at = e.position()
-        self.update()
-
-    def leaveEvent(self, e):
-        self.at = None
-        self.update()
-
-    def mousePressEvent(self, e):
-        self.clicked.emit(e.position().x() / self.k, e.position().y() / self.k)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.drawImage(QRectF(self.rect()), self.im)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        k = self.k
-        for n, (x, y) in self.marks.items():
-            c = QColor("#1d5fb4" if n[0] == "X" else "#c2410c")
-            p.setPen(QPen(c, 2))
-            q = QPointF(x * k, y * k)
-            p.drawLine(q - QPointF(9, 0), q + QPointF(9, 0))
-            p.drawLine(q - QPointF(0, 9), q + QPointF(0, 9))
-            p.drawText(q + QPointF(8, -8), n)
-        p.setPen(QPen(QColor("#ffffff"), 1))
-        p.setBrush(QColor("#c0166a"))
-        for x, y in self.points:
-            p.drawEllipse(QPointF(x * k, y * k), 3.6, 3.6)
-        if self.at is not None:                       # magnifier
-            R, m = 52, 4 * k if k < 1 else 3 * k
-            c = QPointF(self.at)
-            v = self.visibleRegion().boundingRect()
-            o = QPointF(v.right() - R - 12, v.top() + R + 12)
-            if (c - o).manhattanLength() < R * 1.8:
-                o = QPointF(v.left() + R + 12, v.top() + R + 12)
-            clip = QPainterPath()
-            clip.addEllipse(o, R, R)
-            p.save()
-            p.setClipPath(clip)
-            p.fillRect(QRectF(o.x() - R, o.y() - R, 2 * R, 2 * R), QColor("#ffffff"))
-            s = R / m
-            p.drawImage(QRectF(o.x() - R, o.y() - R, 2 * R, 2 * R), self.im, QRectF(c.x() / k - s, c.y() / k - s, 2 * s, 2 * s))
-            p.setPen(QPen(QColor("#c0166a"), 1))
-            p.drawLine(o - QPointF(R, 0), o + QPointF(R, 0))
-            p.drawLine(o - QPointF(0, R), o + QPointF(0, R))
-            p.restore()
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor("#33404b"), 1.5))
-            p.drawEllipse(o, R, R)
-
-
-def trace(img: QImage, x, y, box, tol=60):
-    """Follow a curve by its color: [(x, y)] in picture pixels, one point per column."""
-    im = img.convertToFormat(QImage.Format.Format_RGB32)
-    a = np.frombuffer(im.constBits(), np.uint8).reshape(im.height(), im.bytesPerLine())[:, :im.width() * 4].reshape(im.height(), im.width(), 4)[..., :3].astype(np.int16)
-    x, y = int(x), int(y)
-    H, W = a.shape[:2]
-    # colour under the pointer: the least paper-like pixel close by
-    y0, x0 = max(0, y - 5), max(0, x - 5)
-    near = a[y0:y + 6, x0:x + 6].reshape(-1, 3)
-    c = near[np.abs(near - 255).sum(1).argmax()]
-    if np.abs(c - 255).sum() < 60:
-        return []
-    bx0, by0, bx1, by1 = [int(v) for v in box]
-    m = np.abs(a - c).sum(2) < tol
-    keep = np.zeros_like(m)
-    keep[max(0, by0):min(H, by1), max(0, bx0):min(W, bx1)] = True
-    m &= keep
-    runs = []
-    for col in range(m.shape[1]):
-        q = np.flatnonzero(m[:, col])
-        if len(q):
-            cut = np.flatnonzero(np.diff(q) > 2)
-            s = np.split(q, cut + 1)
-            runs.append((col, [(float(r[0] + r[-1]) / 2, len(r)) for r in s]))
-        else:
-            runs.append((col, []))
-
-    def walk(cols, yy):
-        out, miss, slope = [], 0, 0.0
-        for col in cols:
-            opts = runs[col][1]
-            best = min(opts, key=lambda r: max(0, abs(r[0] - (yy + slope)) - r[1] / 2), default=None)
-            lim = 14 + 3 * miss
-            if best is None or max(0, abs(best[0] - yy) - best[1] / 2) > lim:
-                miss += 1
-                if miss > W * .06:
-                    break
-                continue
-            slope = .5 * slope + .5 * (best[0] - yy) / (miss + 1) if out else 0
-            slope = max(-12, min(12, slope))
-            yy, miss = best[0], 0
-            out.append((col + .5, yy + .5))
-        return out
-    return walk(range(x, -1, -1), y)[::-1] + walk(range(x + 1, m.shape[1]), y)
-
-
-class GraphDialog(QDialog):
-    STEPS = [("X1", "Click a known point on the x axis"), ("X2", "Click a second known point on the x axis"),
-             ("Y1", "Click a known point on the y axis"), ("Y2", "Click a second known point on the y axis")]
-
-    def __init__(self, parent, img, theme, last_dir=""):
+    def __init__(self, parent, rel, now, weekly):
         super().__init__(parent)
-        self.setWindowTitle("Read a graph")
-        self.resize(1080, 700)
-        self.last_dir = last_dir
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 16, 16, 16)
-        lay.setSpacing(16)
-        left = QVBoxLayout()
-        self.tell = QLabel(objectName="head", wordWrap=True)
-        left.addWidget(self.tell)
-        self.pic = GraphPic(img)
-        self.pic.clicked.connect(self._click)
-        area = self.area = QScrollArea()
-        area.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        area.setWidget(self.pic)
-        left.addWidget(area, 1)
+        self.setWindowTitle("Update")
+        self.choice = ""
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(10)
+        lay.addWidget(QLabel("PaperGlide %s is ready" % rel["version"], objectName="title"))
+        size = "  Download: %d MB." % round(rel["size"] / 1e6) if rel["size"] else ""
+        lay.addWidget(QLabel("You have %s.%s" % (now, size), objectName="soft"))
+        lay.addWidget(QLabel("What is new", objectName="head"))
+        t = QTextBrowser()
+        t.setAccessibleName("What is new")
+        t.setMarkdown(rel["notes"] or "See the release page.")
+        t.setOpenExternalLinks(True)
+        t.setMinimumSize(470, 230)
+        lay.addWidget(t, 1)
+        self.weekly = QCheckBox("Look for updates once a week")
+        self.weekly.setChecked(weekly)
+        lay.addWidget(self.weekly)
         row = QHBoxLayout()
-        for t, f in (("Zoom out", 1 / 1.25), ("Zoom in", 1.25)):
-            b = QPushButton(t)
-            b.clicked.connect(lambda _=False, f=f: self.pic.zoom(self.pic.k * f))
+        for n, k in (("Later", "later"), ("Skip this version", "skip")):
+            b = QPushButton(n)
+            b.clicked.connect(lambda _=False, k=k: self._done(k))
             row.addWidget(b)
         row.addStretch()
-        left.addLayout(row)
-        lay.addLayout(left, 1)
-        right = QVBoxLayout()
-        form = QFormLayout()
-        self.val = {}
-        for n, _ in self.STEPS:
-            e = QLineEdit(placeholderText="value")
-            e.setAccessibleName("Value at " + n)
-            e.textChanged.connect(self._refresh)
-            self.val[n] = e
-            form.addRow("Value at " + n, e)
-        right.addLayout(form)
-        self.lx, self.ly = QCheckBox("x axis is logarithmic"), QCheckBox("y axis is logarithmic")
-        for c in (self.lx, self.ly):
-            c.toggled.connect(self._refresh)
-            right.addWidget(c)
-        b = QPushButton("Set the axes again")
-        b.clicked.connect(self._again)
-        right.addWidget(b)
-        right.addSpacing(6)
-        right.addWidget(QLabel("Data points", objectName="head"))
-        self.mode = "trace"
-        right.addWidget(segmented([("trace", "Trace a curve"), ("click", "Click points")], "trace", self._mode))
+        b = QPushButton("Update now" if rel["url"] else "Open the download page", objectName="primary", default=True)
+        b.clicked.connect(lambda: self._done("now"))
+        row.addWidget(b)
+        lay.addLayout(row)
+
+    def _done(self, k):
+        self.choice = k
+        self.accept()
+
+
+# ---------------------------------------------------------------- reading aloud
+class WordsDialog(QDialog):
+    """What the abbreviations of a paper mean, and how you want words to be said."""
+
+    def __init__(self, parent, found, own):
+        super().__init__(parent)
+        self.setWindowTitle("Abbreviations and your own words")
+        self.resize(560, 560)
+        self.found = dict(found)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        lay.addWidget(QLabel("When this is printed, the voice says:", objectName="head"))
+        lay.addWidget(QLabel("The first rows were found in this paper. Change what is wrong, or add your own words. Your changes are kept for every paper.", objectName="soft", wordWrap=True))
         self.t = QTableWidget(0, 2)
-        self.t.setAccessibleName("Data points")
-        self.t.setHorizontalHeaderLabels(["x", "y"])
-        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.t.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        right.addWidget(self.t, 1)
+        self.t.setAccessibleName("Words")
+        self.t.setHorizontalHeaderLabels(["Printed", "Say"])
+        self.t.verticalHeader().hide()
+        self.t.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.t.setColumnWidth(0, 150)
+        for k in sorted(self.found, key=str.lower):
+            self._row(k, own.get(k, self.found[k]))
+        for k in sorted(own, key=str.lower):
+            if k not in self.found:
+                self._row(k, own[k])
+        lay.addWidget(self.t, 1)
         row = QHBoxLayout()
-        b = QPushButton("Undo point")
-        b.clicked.connect(lambda: (self.pic.points.pop() if self.pic.points else None, self._refresh()))
+        b = QPushButton("Add a word")
+        b.clicked.connect(self._add)
         row.addWidget(b)
-        b = QPushButton("Clear")
-        b.clicked.connect(lambda: (self.pic.points.clear(), self._refresh()))
+        b = QPushButton("Remove")
+        b.setToolTip("Removes your own word, or goes back to the meaning found in the paper")
+        b.clicked.connect(self._remove)
         row.addWidget(b)
-        right.addLayout(row)
-        self.b_copy = QPushButton("Copy for Excel")
-        self.b_copy.clicked.connect(self._copy)
-        self.b_save = QPushButton("Save as CSV\u2026", objectName="primary")
-        self.b_save.clicked.connect(self._save)
-        right.addWidget(self.b_copy)
-        right.addWidget(self.b_save)
-        w = QWidget()
-        w.setLayout(right)
-        right.setContentsMargins(0, 0, 0, 0)
-        w.setFixedWidth(270)
-        lay.addWidget(w)
+        row.addStretch()
+        b = QPushButton("Cancel")
+        b.clicked.connect(self.reject)
+        row.addWidget(b)
+        b = QPushButton("Use these", objectName="primary", default=True)
+        b.clicked.connect(self.accept)
+        row.addWidget(b)
+        lay.addLayout(row)
+
+    def _row(self, k, v):
+        n = self.t.rowCount()
+        self.t.insertRow(n)
+        self.t.setItem(n, 0, QTableWidgetItem(k))
+        self.t.setItem(n, 1, QTableWidgetItem(v))
+
+    def _add(self):
+        self._row("", "")
+        n = self.t.rowCount() - 1
+        self.t.scrollToBottom()
+        self.t.setCurrentCell(n, 0)
+        self.t.editItem(self.t.item(n, 0))
+
+    def _remove(self):
+        n = self.t.currentRow()
+        if n >= 0:
+            k = self.t.item(n, 0).text()
+            if k in self.found:
+                self.t.item(n, 1).setText(self.found[k])
+            else:
+                self.t.removeRow(n)
+
+    def result_words(self):
+        out = {}
+        for n in range(self.t.rowCount()):
+            k, v = self.t.item(n, 0).text().strip(), self.t.item(n, 1).text().strip()
+            if k and v != self.found.get(k):
+                out[k] = v or " ".join(k)
+        return out
+
+
+class AudioDialog(QDialog):
+    """Which pages go into the audio file."""
+
+    def __init__(self, parent, doc, settings):
+        super().__init__(parent)
+        from . import voice
+        self.setWindowTitle("Save as audio")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(12)
+        lay.addWidget(QLabel("Listen to this paper on your phone", objectName="head"))
+        q = QLabel("Citations are skipped and abbreviations are said in full, as in Read Aloud. Each section becomes a chapter.", objectName="soft", wordWrap=True)
+        q.setMinimumWidth(400)
+        lay.addWidget(q)
+        form = QFormLayout()
+        row = QHBoxLayout()
+        self.a, self.b = QSpinBox(), QSpinBox()
+        for w, v, n in ((self.a, 1, "First page"), (self.b, doc.n, "Last page")):
+            w.setRange(1, max(1, doc.n))
+            w.setValue(v)
+            w.setAccessibleName(n)
+            row.addWidget(w)
+            if w is self.a:
+                row.addWidget(QLabel("to"))
+        row.addStretch()
+        form.addRow("Pages", row)
+        form.addRow("Voice", QLabel("%s, %s\u00d7" % (voice.NAMES.get(settings["voice"], "Heart"), "%g" % settings["voice_speed"])))
+        lay.addLayout(form)
+        self.tell = QLabel(objectName="soft", wordWrap=True)
+        lay.addWidget(self.tell)
+        self.speed = settings["voice_speed"]
+        for w in (self.a, self.b):
+            w.valueChanged.connect(self._refresh)
+        row = QHBoxLayout()
+        row.addStretch()
+        b = QPushButton("Cancel")
+        b.clicked.connect(self.reject)
+        row.addWidget(b)
+        b = QPushButton("Choose where to save\u2026", objectName="primary", default=True)
+        b.clicked.connect(self.accept)
+        row.addWidget(b)
+        lay.addLayout(row)
         self._refresh()
-        self._first = True
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._first:
-            self._first = False
-            v = self.area.viewport()
-            self.pic.zoom(min((v.width() - 4) / self.pic.im.width(), (v.height() - 4) / self.pic.im.height()))
-
-    def _mode(self, k):
-        self.mode = k
-        self._refresh()
-
-    def _step(self):
-        return next((s for s in self.STEPS if s[0] not in self.pic.marks), None)
-
-    def _again(self):
-        self.pic.marks.clear()
-        self.pic.points.clear()
-        self._refresh()
-
-    def _click(self, x, y):
-        s = self._step()
-        if s:
-            self.pic.marks[s[0]] = (x, y)
-            self.val[s[0]].setFocus()
-        elif self.mode == "click":
-            self.pic.points.append((x, y))
-        else:
-            m = self.pic.marks
-            H, W = self.pic.im.height(), self.pic.im.width()
-            ax = min(m["Y1"][0], m["Y2"][0])
-            ay = max(m["X1"][1], m["X2"][1])
-            box = (ax + 4 if ax < W * .5 else 0, 0, W, ay - 3 if ay > H * .5 else H)
-            got = trace(self.pic.im, x, y, box)
-            if len(got) < 5:
-                self.tell.setText("No curve was found there. Click right on the curve, or use Click points.")
-                return
-            self.pic.points = got
-        self._refresh()
-
-    def convert(self):
-        """Function from picture pixels to values, or None."""
-        try:
-            v = {k: float(e.text().replace(",", ".").replace("\u2212", "-")) for k, e in self.val.items()}
-            m = self.pic.marks
-            if self.lx.isChecked():
-                v["X1"], v["X2"] = math.log10(v["X1"]), math.log10(v["X2"])
-            if self.ly.isChecked():
-                v["Y1"], v["Y2"] = math.log10(v["Y1"]), math.log10(v["Y2"])
-            # both axes together, so a slightly turned scan is still right
-            ux, uy = np.subtract(m["X2"], m["X1"]), np.subtract(m["Y2"], m["Y1"])
-            A = np.array([ux, uy], float).T
-            if abs(np.linalg.det(A)) < 1 or v["X1"] == v["X2"] or v["Y1"] == v["Y2"]:
-                return None
-            I = np.linalg.inv(A)
-        except (ValueError, KeyError):
-            return None
-
-        def f(p):
-            sx = (I @ np.subtract(p, m["X1"]))[0]
-            sy = (I @ np.subtract(p, m["Y1"]))[1]
-            x, y = v["X1"] + sx * (v["X2"] - v["X1"]), v["Y1"] + sy * (v["Y2"] - v["Y1"])
-            return 10 ** x if self.lx.isChecked() else x, 10 ** y if self.ly.isChecked() else y
-        return f
-
-    def data(self):
-        f = self.convert()
-        return [f(p) for p in self.pic.points] if f else []
 
     def _refresh(self):
-        s = self._step()
-        f = self.convert()
-        self.tell.setText(s[1] + ", then type its value." if s else "Type the four axis values." if not f else
-                          "Click on a curve to trace it by its color." if self.mode == "trace" else "Click each data point.")
-        d = self.data()
-        self.t.setRowCount(len(d))
-        for i, r in enumerate(d):
-            for j, q in enumerate(r):
-                self.t.setItem(i, j, QTableWidgetItem("%.6g" % q))
-        self.b_copy.setEnabled(bool(d))
-        self.b_save.setEnabled(bool(d))
-        self.pic.update()
+        a, b = self.range()
+        m = max(1, round((b - a) * 4 / self.speed))
+        self.tell.setText("A full page is usually 3 to 6 minutes of audio, so this is roughly %d minutes. Change the voice and speed while Read Aloud is running." % m)
 
-    def _rows(self):
-        return [["x", "y"]] + [["%.8g" % q for q in r] for r in self.data()]
-
-    def _copy(self):
-        QGuiApplication.clipboard().setText(to_text(self._rows()))
-        self.tell.setText("Copied %d points." % len(self.pic.points))
-
-    def _save(self):
-        f, _ = QFileDialog.getSaveFileName(self, "Save data", self.last_dir + "/graph data.csv", "CSV (*.csv)")
-        if f:
-            with open(f, "w", encoding="utf-8", newline="") as fh:
-                fh.write(to_text(self._rows(), ","))
-            self.tell.setText("Saved %d points." % len(self.pic.points))
+    def range(self):
+        a, b = sorted((self.a.value(), self.b.value()))
+        return a - 1, b
 
 
 # ---------------------------------------------------------------- measuring

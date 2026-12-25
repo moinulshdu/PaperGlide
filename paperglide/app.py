@@ -243,6 +243,27 @@ def selftest(out=None):
         assert "quick" in t.lower(), r
         return t
     step("text recognition", ocr_)
+
+    def natural():
+        from . import science, voice
+        if not voice.available():
+            assert not getattr(sys, "frozen", False), "the natural voice is missing"
+            return "not installed"
+        r = science.Reader({"NC": "nanocrystal"})
+        t = science.polish("".join(q[0] for q in r.say("NCs are stable;\ue00014,243\ue001 they are 3 nm wide.")))
+        assert t == "nanocrystals are stable; they are three nanometers wide.", t
+        a = voice.Voice().make(t)
+        assert len(a) > 2 * voice.RATE and abs(a).max() > .05
+        import soundfile
+        f = os.path.join(d, "a.mp3")
+        soundfile.write(f, a, voice.RATE)
+        return "%.1f s of speech, MP3 %d bytes" % (len(a) / voice.RATE, os.path.getsize(f))
+    step("natural voice", natural)
+
+    def loud():
+        from PySide6.QtMultimedia import QMediaDevices
+        return "%d loudspeaker(s)" % len(QMediaDevices.audioOutputs())
+    step("sound module", loud)
     e.shutdown()
     lines.append("%d problem(s)" % bad)
     text_ = "\n".join(lines)
@@ -282,6 +303,8 @@ def main(argv=None):
     app.window = win
     app._server = _listen(app, win)
     win.show()
+    from PySide6.QtCore import QTimer
+    QTimer.singleShot(8000, win._weekly)
     if win.set["restore"]:
         win.restore_session()
     win.open_files(files + app.waiting)

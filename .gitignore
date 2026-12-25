@@ -12,6 +12,10 @@ dist/
 *.spec
 !/packaging/paperglide.spec
 
+# The natural voice is downloaded when the installers are made
+/paperglide/assets/voice/kokoro.onnx
+*.part
+
 # Editors and systems
 .vscode/
 .idea/

@@ -5,13 +5,14 @@ import html
 import os
 import re
 import sys
+import time
 import traceback
 import urllib.parse
 
 from PySide6.QtCore import QByteArray, QMimeData, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QGuiApplication, QImage, QKeySequence, QPainter, QPalette
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-                               QProgressDialog, QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
+                               QProgressDialog, QPushButton, QSizePolicy, QSlider, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from . import APP_NAME, __version__, analysis, dialogs, export, icons, ocr, paint, saver, textlayout
 from . import engine as E
@@ -20,7 +21,7 @@ from .panels import KIND, Contents, Figures, Notes, Search, SideTabs, Snapshot, 
 from .settings import Settings, folder
 from .theme import THEMES, sheet
 from .view import MARKS, SHAPES, PageView
-from .widgets import AnnotBar, PaneHead, SelectionBar, Swatches, TabStrip, Toast, repaint_icons, segmented, tool_button
+from .widgets import AnnotBar, PaneHead, SelectionBar, Swatches, TabStrip, Toast, paint_button, repaint_icons, segmented, tool_button
 
 MAC = sys.platform == "darwin"
 
@@ -253,6 +254,8 @@ class Window(QMainWindow):
         # panels -> actions
         p = self.panels
         p["contents"].go.connect(lambda i, y: self.view.jump(i, max(0, y - 26)))
+        p["contents"].addHere.connect(self.bookmark_here)
+        p["contents"].saveDoc.connect(self.save)
         p["thumbs"].go.connect(lambda i, y: self.view.jump(i, y))
         p["thumbs"].reorder.connect(self.reorder)
         p["thumbs"].insertPdf.connect(self.insert_pdf)
@@ -434,6 +437,9 @@ class Window(QMainWindow):
         act(w, "Fit Page", lambda: v().set_fit("page"), "Ctrl+9")
         act(w, "Fit One Column", lambda: v().set_fit("column"), "Ctrl+8")
         w.addSeparator()
+        act(w, "Edit Contents", lambda: (self.show_panel("contents"), self.panels["contents"].set_edit(True)))
+        act(w, "Add a Bookmark Here", self.bookmark_here, "Ctrl+B")
+        w.addSeparator()
         act(w, "Go to Page\u2026", self.goto_page, "Ctrl+G" if not MAC else "Ctrl+Alt+G")
         act(w, "Go to Top", lambda: v().jump(0, 0), "Ctrl+Home")
         act(w, "Back to Where You Were", lambda: v().go_back(), "Alt+Left")
@@ -462,6 +468,7 @@ class Window(QMainWindow):
         act(t, "Copy Citation (BibTeX)\u2026", self.cite)
         t.addSeparator()
         act(t, "Read Aloud", self.read_aloud, "Ctrl+Shift+R")
+        act(t, "Save as Audio\u2026", self.save_audio)
         act(t, "Recognize Text in Scanned Pages (OCR)\u2026", self.run_ocr)
         t.addSeparator()
         act(t, "Create Desktop Shortcut", self.create_shortcut)
@@ -472,6 +479,7 @@ class Window(QMainWindow):
         for i, (n, _) in enumerate(PAGES):
             act(h, n, lambda i=i: self.help(i), "F1" if i == 0 else None)
         h.addSeparator()
+        act(h, "Check for Updates\u2026", self.check_updates)
         act(h, "Python Packages\u2026", self.packages)
         h.addSeparator()
         a = act(h, "About " + APP_NAME, self.about)
@@ -490,12 +498,14 @@ class Window(QMainWindow):
         for a in t.actions()[:5]:
             m.addAction(a)
         m.addSeparator()
-        for a in t.actions()[5:7]:
+        for a in t.actions()[5:8]:
             m.addAction(a)
         return m
 
     def keyPressEvent(self, e):
         k = e.text().upper()
+        if k == " " and getattr(self, "reader", None) and self.reader.on:
+            return self._reader_toggle()
         if k in self.keys and not e.modifiers() & ~Qt.KeyboardModifier.ShiftModifier and self.doc:
             if self.keys[k] == "column":
                 self.view.set_fit("column")
@@ -1052,7 +1062,6 @@ class Window(QMainWindow):
         s["open"] = [d.path for d in self.docs]
         s["active"] = self.docs.index(self.doc) if self.doc in self.docs else 0
         s["geometry"] = bytes(self.saveGeometry().toBase64()).decode()
-        s["speech_rate"] = getattr(getattr(self, "reader", None), "rate", s["speech_rate"])
         s.save()
 
     def restore_session(self):
@@ -1082,6 +1091,7 @@ class Window(QMainWindow):
                 m.exec()
                 r = True if m.clickedButton() is a else False if m.clickedButton() is b else None
             if r is None:
+                self._after_close = None
                 return e.ignore()
             if r:
                 left = list(dirty)
@@ -1106,6 +1116,10 @@ class Window(QMainWindow):
             d.close()
         self.eng.shutdown()
         e.accept()
+        last = getattr(self, "_after_close", None)
+        if last:
+            self._after_close = None
+            last()
 
     # ---------------------------------------------------------------- files that change on disk
     def _check_files(self):
@@ -1343,6 +1357,10 @@ class Window(QMainWindow):
             v.mark_selection("highlight", c["highlight"])
             QTimer.singleShot(0, lambda: v.pick(v.doc.annots[-1]["id"]) if len(v.doc.annots) > n else None)
             QTimer.singleShot(30, lambda: self.abar.edit.setFocus())
+        elif k in ("toc", "toc1"):
+            self.add_to_contents(k == "toc1")
+        elif k == "sayas":
+            v.selected_text(self.say_like)
         elif k == "speak":
             s = v.ordered()
             self.read_aloud(s[0][0], s[0][1])
@@ -1356,6 +1374,31 @@ class Window(QMainWindow):
                     self.find("all")
             v.selected_text(go)
         self.selbar.hide()
+
+    def add_to_contents(self, sub=False):
+        """The selected words become a section of the contents."""
+        v, d = self.view, self.doc
+        s = v.ordered()
+
+        def go(t):
+            t = " ".join(t.split())[:160]
+            pt = d.text(s[0][0])
+            r = textlayout.sel_rects(pt, s[0][1], min(len(pt.chars), s[0][1] + 3)) if pt else []
+            if t:
+                self.show_panel("contents")
+                self.panels["contents"].add_entry(t, s[0][0], r[0][1] - 4 if r else 0.0, 1 if sub else 0)
+                self.toast.say("Added to the contents. Save the PDF to keep it.")
+        v.selected_text(go)
+
+    def bookmark_here(self):
+        """A place without a heading: the name can be typed at once."""
+        if not self.doc or not self.doc.ready:
+            return
+        p, y = self.view.position()
+        self.show_panel("contents")
+        c = self.panels["contents"]
+        c.add_entry("Bookmark, page %d" % (p + 1), p, y)
+        QTimer.singleShot(60, c.rename)
 
     def copy_text(self):
         w = QApplication.focusWidget()
@@ -1506,14 +1549,24 @@ class Window(QMainWindow):
                 self.set_tool("select")
             self.view.with_texts([page], go)
         elif tool == "graph":
-            k = min(4.0, 2200 / max(r[2] - r[0], r[3] - r[1]))
+            self.read_graph(d, page, r)
 
-            def got(j):
-                if j.result is not None:
-                    self.graph = dialogs.GraphDialog(self, j.result, self.set["theme"], self._dir())
-                    self.set_tool("select")
-                    self.graph.open()
-            self.eng.submit(lambda e, j: e.render(d.id, page, k, r, annots=False), E.P_VISIBLE, got)
+    def read_graph(self, d, page, r):
+        """Opens the graph reader for a part of a page."""
+        from . import graphdialog, graphread
+        k = min(4.0, 2200 / max(r[2] - r[0], r[3] - r[1]))
+        r = tuple(float(v) for v in r)
+
+        def job(e, j):
+            return e.render(d.id, page, k, r, annots=False), graphread.words_from_page(e.text(d.id, page), r, k)
+
+        def got(j):
+            if j.error or j.result is None:
+                return self.toast.say("The graph could not be read.")
+            self.graph = graphdialog.GraphDialog(self, j.result[0], self.set["theme"], self._dir(), j.result[1], ocr.available())
+            self.set_tool("select")
+            self.graph.open()
+        self.eng.submit(job, E.P_VISIBLE, got)
 
     # ---------------------------------------------------------------- measuring
     def _line(self, tool, page, a, b):
@@ -1631,7 +1684,8 @@ class Window(QMainWindow):
         a = v._annot_at(h) if v.on_page(h) else None
         if v.has_selection():
             for key, n in (("copy", "Copy Text"), ("image", "Copy as Image"), ("save", "Save as Image\u2026"), (None, None), ("highlight", "Highlight"),
-                           ("underline", "Underline"), ("strike", "Strike Through"), ("note", "Highlight and Add a Note"), (None, None), ("speak", "Read Aloud from Here"),
+                           ("underline", "Underline"), ("strike", "Strike Through"), ("note", "Highlight and Add a Note"), (None, None),
+                           ("toc", "Add to Contents"), ("toc1", "Add to Contents as a Subsection"), (None, None), ("speak", "Read Aloud from Here"), ("sayas", "Say It Like This\u2026"),
                            ("find", "Find in All Open PDFs"), ("web", "Search the Web")):
                 m.addSeparator() if key is None else m.addAction(n, lambda key=key: self.selection_action(key))
         elif a:
@@ -1644,7 +1698,10 @@ class Window(QMainWindow):
             if fig:
                 g = dict(name="%s %s" % fig[:2], page=fig[2], rect=tuple(fig[3]), px=fig[5])
                 m.addAction("Copy %s as Image" % g["name"], lambda: self.copy_figure(g))
+                if fig[0] == "Figure":
+                    m.addAction("Read the Graph in %s" % g["name"], lambda: self.read_graph(self.doc, g["page"], g["rect"]))
             m.addSeparator()
+            m.addAction("Add a Bookmark Here", self.bookmark_here)
             m.addAction("Back to Where You Were", v.go_back).setEnabled(bool(v.back))
             m.addAction("Go to Top", lambda: v.jump(0, 0))
         m.exec(v.mapToGlobal(pos))
@@ -1944,17 +2001,143 @@ class Window(QMainWindow):
         else:
             self.toast.say("For your safety, only web and email links are opened.")
 
+    # ================================================================ updates
+    def check_updates(self, quiet=False):
+        """Asks GitHub for the newest release. quiet: the weekly look, which only speaks up when there is something."""
+        from . import net, updates
+        if not quiet:
+            self.toast.say("Looking for a newer version\u2026")
+
+        def got(body, err):
+            if err == "404":
+                rel, err = None, ""
+            elif not err:
+                try:
+                    rel = updates.read(body)
+                except (ValueError, KeyError, TypeError):
+                    rel, err = None, "the answer could not be read"
+            if err:
+                return None if quiet else self.toast.say("GitHub could not be reached: %s" % err, 6000)
+            self.set["last_check"] = int(time.time())
+            if rel is None:
+                return None if quiet else self.toast.say("You have the newest version, %s." % __version__, 5000)
+            if quiet and rel["version"] == self.set["skip_version"]:
+                return
+            self._offer(rel)
+        net.text(self, updates.API, got)
+
+    def _weekly(self):
+        if self.set["check_updates"] and time.time() - self.set["last_check"] > 7 * 86400:
+            self.check_updates(True)
+
+    def _offer(self, rel):
+        g = dialogs.UpdateDialog(self, rel, __version__, bool(self.set["check_updates"]))
+        self._update = g
+
+        def fin():
+            self.set["check_updates"] = g.weekly.isChecked()
+            self.set["skip_version"] = rel["version"] if g.choice == "skip" else ""
+            if g.choice == "now":
+                self._update_now(rel)
+        g.accepted.connect(fin)
+        g.open()
+
+    def _update_now(self, rel):
+        from . import net, updates
+        if not rel["url"]:
+            return QDesktopServices.openUrl(QUrl(rel["page"]))
+        path = updates.target(rel)
+        out = {}
+
+        def work(say, stop):
+            net.download(rel["url"], path, rel["size"], rel["sha256"], lambda n, t: say(n // 1000, max(1, t // 1000), "%d of %d MB" % (n // 1000000, t // 1000000)), stop)
+            say(1, 1, "Preparing the update\u2026")
+            out["last"] = updates.prepare(rel, path)
+
+        def done(err):
+            if err == "not movable" or err.startswith("open the file"):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+                return self._message("The new version was downloaded.", "Close PaperGlide, then drag the new PaperGlide into Applications and choose Replace." if MAC else
+                                     "Install the file that opens now: %s" % path)
+            if err:
+                return self._message("The update could not be made.", "%s. Nothing was changed. You can also get it from the release page: %s" % (err[:1].upper() + err[1:], rel["page"]))
+            self.set["restore"], self._was_restore = True, self.set["restore"]
+            self._after_close = out["last"]
+            self.close()
+        self._background("Downloading PaperGlide %s\u2026" % rel["version"], work, done)
+
     def read_aloud(self, page=None, char=0):
         from .speech import Reader
+        from . import voice
         r = getattr(self, "reader", None)
         if r is not None and r.on and page is None:
             return r.stop()
         if r is not None:
             r.stop()
-        self.reader = r = Reader(self.view, self.set["speech_rate"])
+        if not voice.available() and voice.can_run() and not getattr(self, "_no_fetch", False) and not getattr(sys, "frozen", False):
+            return self._fetch_voice(lambda: self.read_aloud(page, char))
+        self.reader = r = Reader(self.view, self.set)
         r.message.connect(lambda m: self.toast.say(m, 5000))
         r.stateChanged.connect(self._reading)
         r.start(page, char)
+
+    def _fetch_voice(self, then):
+        """Started from the source code: the natural voice is downloaded once."""
+        m = QMessageBox(self)
+        m.setWindowTitle("Natural voice")
+        m.setText("Download the natural voice?")
+        m.setInformativeText("It is 325 MB and is needed only once. After that it works without the internet. The installed version of PaperGlide has it built in.")
+        a = m.addButton("Download", QMessageBox.ButtonRole.AcceptRole)
+        b = m.addButton("Use the computer's voice", QMessageBox.ButtonRole.ActionRole)
+        m.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        m.exec()
+        c = m.clickedButton()
+        if c is b:
+            self._no_fetch = True
+            return then()
+        if c is not a:
+            return
+        from . import voice
+        self._background("Downloading the natural voice\u2026", lambda say, stop: voice.fetch(None, lambda f: say(int(f * 100), 100, ""), stop),
+                         lambda err: self.toast.say("The voice could not be downloaded: %s" % err, 6000) if err else then())
+
+    def _background(self, title, work, done):
+        """Runs work(say(value, total, text), stop()) in a thread, with a progress window."""
+        import threading
+        g = QProgressDialog(title, "Stop", 0, 100, self)
+        g.setWindowTitle(APP_NAME)
+        g.setMinimumDuration(0)
+        g.setMinimumWidth(380)
+        g.setAutoClose(False)
+        g.setAutoReset(False)
+        st = dict(v=0, n=100, t="", stop=False, end=None)
+
+        def say(v, n, t):
+            st.update(v=v, n=n, t=t)
+
+        def run():
+            try:
+                work(say, lambda: st["stop"])
+                st["end"] = "stopped" if st["stop"] else ""
+            except Exception as ex:
+                st["end"] = "stopped" if st["stop"] else str(ex) or ex.__class__.__name__
+        g.canceled.connect(lambda: st.update(stop=True))
+        threading.Thread(target=run, daemon=True).start()
+        t = QTimer(g, interval=80)
+
+        def tick():
+            if st["end"] is not None:
+                t.stop()
+                g.reset()
+                g.deleteLater()
+                return done(st["end"]) if st["end"] != "stopped" else None
+            g.setMaximum(max(1, st["n"]))
+            g.setValue(min(st["v"], st["n"] - 1))
+            if st["t"]:
+                g.setLabelText(title + "\n" + st["t"])
+        t.timeout.connect(tick)
+        t.start()
+        return st
 
     def _reading(self, on):
         if not on:
@@ -1968,16 +2151,164 @@ class Window(QMainWindow):
             w = self.opt.takeAt(0).widget()
             if w:
                 w.deleteLater()
-        b = tool_button("pause", "Pause or continue", self.set["theme"], size=34)
-        b.clicked.connect(self.reader.pause)
+        from . import voice
+        r, th = self.reader, self.set["theme"]
+
+        def button(ic, tip, fn):
+            b = tool_button(ic, tip, th, size=34)
+            b.clicked.connect(fn)
+            self.opt.addWidget(b)
+            return b
+        button("prev", "Previous sentence", lambda: r.skip_by(-1))
+        b_play = button("pause", "Pause or continue (Space)", lambda: None)
+
+        def toggle():
+            r.pause()
+            b_play.setProperty("ic", "play" if r.paused else "pause")
+            paint_button(b_play, self.set["theme"])
+        b_play.clicked.disconnect()
+        b_play.clicked.connect(toggle)
+        self._reader_toggle = toggle
+        button("next", "Next sentence", lambda: r.skip_by(1))
+        button("stop", "Stop reading", r.stop)
+        wait = QTimer(b_play, singleShot=True, interval=450)
+        wait.timeout.connect(r.renew)
+        self.opt.addWidget(self._slider("Speed", .6, 2, self.set["voice_speed"], 20, lambda v: (self.set.__setitem__("voice_speed", v), wait.start())))
+        if r.natural:
+            b = QToolButton(text=voice.NAMES.get(self.set["voice"], "Heart"))
+            b.setToolTip("Voice")
+            b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            m = QMenu(b)
+            last = ""
+            for k, n in voice.NAMES.items():
+                if voice.group_of(k) != last:
+                    last = voice.group_of(k)
+                    m.addSection(last)
+                a = m.addAction(n, lambda k=k, n=n: (self.set.__setitem__("voice", k), b.setText(n), r.renew()))
+                a.setCheckable(True)
+                a.setChecked(k == self.set["voice"])
+            m.aboutToShow.connect(lambda: [a.setChecked(a.text() == b.text()) for a in m.actions()])
+            b.setMenu(m)
+            self.opt.addWidget(b)
+        b = tool_button("gear", "What is read, and how", th, size=34)
+        b.setMenu(self._reading_menu())
+        b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        b.setStyleSheet("QToolButton::menu-indicator { image: none; }")
         self.opt.addWidget(b)
-        self.opt.addWidget(self._slider("Speed", -1, 1, self.set["speech_rate"], 10, lambda v: (self.set.__setitem__("speech_rate", v), self.reader.set_rate(v))))
-        self.opt.addWidget(QLabel("Reading aloud", objectName="soft"))
-        self.opt.addStretch()
-        b = QPushButton("Stop")
-        b.clicked.connect(self.reader.stop)
-        self.opt.addWidget(b)
+        t = QLabel(objectName="soft")
+        t.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        t.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        self.opt.addWidget(t, 1)
+        r.said.connect(lambda x: (t.setText(x), t.setToolTip(x)))
+        r.busy.connect(lambda on: t.setText("Preparing the voice\u2026") if on else None)
+        t.setText("Preparing the voice\u2026")
         self.options.show()
+
+    def _reading_menu(self):
+        o = self.set["read"]
+        m = QMenu(self)
+
+        def flip(k, v):
+            o[k] = v
+            r = getattr(self, "reader", None)
+            if r is not None:
+                r.rescript()
+        for k, n in (("citations", "Skip Citations"), ("abbreviations", "Say Abbreviations in Full"), ("formulas", "Say Formulas as Names"), ("captions", "Read Figure Captions"),
+                     ("references", "Read the Reference List")):
+            a = m.addAction(n)
+            a.setCheckable(True)
+            a.setChecked(bool(o[k]))
+            a.toggled.connect(lambda on, k=k: flip(k, on))
+        a = m.addAction("Read Equations in Words")
+        a.setCheckable(True)
+        a.setChecked(o["equations"] == "words")
+        a.toggled.connect(lambda on: flip("equations", "words" if on else "skip"))
+        m.addSeparator()
+        m.addAction("Abbreviations and Your Own Words\u2026", self.edit_words)
+        m.addAction("Save as Audio\u2026", self.save_audio)
+        return m
+
+    def say_like(self, word=""):
+        """Your own way of saying a word, kept for every paper."""
+        word = " ".join(word.split())[:60]
+        t, ok = QInputDialog.getText(self, "Say it like this", "When \u201c%s\u201d is printed, say:" % word, text=self.set["say"].get(word, ""))
+        if ok and word:
+            if t.strip():
+                self.set["say"][word] = t.strip()
+            else:
+                self.set["say"].pop(word, None)
+            self.set.save()
+            if getattr(self, "reader", None) and self.reader.on:
+                self.reader.rescript()
+            else:
+                self.toast.say("Read Aloud will say it like this in every paper.")
+
+    def edit_words(self):
+        d = self.doc
+        if not d or not d.ready:
+            return
+        from . import speech
+        d.eng.submit(lambda e, j: speech.prepare(e, d, {}, {}).paper, E.P_VISIBLE, lambda j: self._words_dialog(j.result or {}))
+
+    def _words_dialog(self, found):
+        g = dialogs.WordsDialog(self, found, self.set["say"])
+        self._words = g
+
+        def ok():
+            self.set["say"].clear()
+            self.set["say"].update(g.result_words())
+            self.set.save()
+            if getattr(self, "reader", None):
+                self.reader.rescript()
+        g.accepted.connect(ok)
+        g.open()
+
+    def save_audio(self):
+        d = self.doc
+        from . import voice
+        if not d or not d.ready:
+            return
+        if not voice.available():
+            if voice.can_run() and not getattr(sys, "frozen", False):
+                return self._fetch_voice(self.save_audio)
+            return self._message("Save as Audio needs the natural voice.", "Open Help \u203a Python Packages and install onnxruntime. The installed version of PaperGlide has it built in.")
+        g = dialogs.AudioDialog(self, d, self.set)
+        if not g.exec():
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Save as audio", os.path.join(self._dir(), d.name + ".mp3"), "MP3 audio (*.mp3);;WAV audio (*.wav)")
+        if not path:
+            return
+        if not os.path.splitext(path)[1]:
+            path += ".mp3"
+        self.set["last_dir"] = os.path.dirname(path)
+        a, b = g.range()
+        self._audio(d, range(a, b), path)
+
+    def _audio(self, d, pages, path, done=None):
+        from .audiofile import Job
+        from . import speech  # noqa: F401
+        import threading
+        end = threading.Event()
+        res = []
+
+        def work(say, stop):
+            t0 = time.time()
+
+            def progress(k, n, sec):
+                left = (time.time() - t0) / max(1, k) * (n - k)
+                say(k, n, "%d min %02d s of audio made. About %s left." % (sec // 60, sec % 60, "%d min" % round(left / 60) if left > 90 else "%d s" % max(1, left)))
+            j = Job(d, pages, path, self.set["voice"], self.set["voice_speed"], dict(self.set["read"]), dict(self.set["say"]), progress, lambda e: (res.append(e), end.set()))
+            while not end.wait(.2):
+                if stop():
+                    j.cancelled = True
+            if res[0]:
+                raise RuntimeError(res[0])
+
+        def fin(err):
+            self.toast.say("The audio file could not be made: %s" % err if err else "Audio saved. Send it to your phone and listen anywhere.", 6000)
+            if done:
+                done(err)
+        self._background("Reading \u201c%s\u201d into an audio file\u2026" % d.name[:60], work, fin)
 
     def run_ocr(self, pages=None):
         d = self.doc

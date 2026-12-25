@@ -97,6 +97,7 @@ class Document(QObject):
         self.sizes = np.zeros((0, 2))
         self.meta, self.annots, self.touched = {}, [], set()
         self.outline, self.index = None, DocIndex()
+        self.toc = None                   # contents changed by the reader: [(level, title, page, y)]
         self.fields, self.field_edits = {}, {}
         self.ocr = {}
         self.texts, self._text_jobs = collections.OrderedDict(), {}
@@ -189,6 +190,37 @@ class Document(QObject):
     def _got_outline(self, j):
         self.outline = j.result or []
         self.indexed.emit(len(self.index.pages))
+
+    # ------------------------------------------------------ contents
+    def contents(self):
+        """What the Contents panel shows: your own list, else the list in the file, else the headings found."""
+        if self.toc is not None:
+            return list(self.toc)
+        own = [tuple(r) for r in self.outline or () if r[2] is not None and r[2] >= 0]
+        return own or [tuple(r) for r in self.index.headings()]
+
+    def contents_source(self):
+        if self.toc is not None:
+            return "own"
+        return "file" if any(r[2] is not None and r[2] >= 0 for r in self.outline or ()) else "found"
+
+    def set_contents(self, rows):
+        rows = [(max(0, int(lv)), str(t).strip() or "Untitled", int(p), max(0.0, float(y))) for lv, t, p, y in rows]
+        fixed, last = [], -1
+        for lv, t, p, y in rows:                          # a level never skips one
+            lv = min(lv, last + 1)
+            fixed.append((lv, t, p, y))
+            last = lv
+        old = self.toc
+
+        def do():
+            self.toc = fixed
+            self.indexed.emit(len(self.index.pages))
+
+        def undo():
+            self.toc = old
+            self.indexed.emit(len(self.index.pages))
+        self._push(do, undo)
 
     def start_index(self):
         """Look for headings, figures and equations, one page at a time, when nothing else is waiting."""
@@ -409,12 +441,16 @@ class Document(QObject):
         annots, touched, fields, src, pw = [dict(a) for a in self.annots], set(self.touched), self._fields_out(), self.work, self.password
         step = self._step
         items = dict(self.ocr) if self.ocr else None
+        toc = self.toc
+        if order is not None:
+            old = toc if toc is not None else [r for r in self.outline or () if r[2] is not None and r[2] >= 0]
+            toc = saver.moved_contents(old, order) if old else toc
 
         def work(e, j):
             same = os.path.abspath(dst) in (os.path.abspath(src), self.path)
             if same:
                 e.drop(self.id, forget=False)
-            saver.write(src, dst, annots, touched, fields, pw, order, items)
+            saver.write(src, dst, annots, touched, fields, pw, order, items, toc=toc)
 
         def fin(j):
             if j.error is None and order is None:
@@ -465,6 +501,8 @@ class Document(QObject):
                 if aid in keep and keep[aid].get("quote"):
                     d["quote"] = keep[aid]["quote"]
             self.annots, self.touched = items, set()
+            if self.toc is not None:
+                self.outline, self.toc = list(self.toc), None
             self._undo, self._redo = [], []           # older steps refer to the previous file
             self.ocr = {}
             self.fields = {}
@@ -478,17 +516,17 @@ class Document(QObject):
         fd, tmp = tempfile.mkstemp(suffix=".pdf", prefix="pages-", dir=folder())
         os.close(fd)
         self._temps.append(tmp)
-        state0 = (self.work, self.annots, self.touched, self._undo, self.field_edits)
+        state0 = (self.work, self.annots, self.touched, self._undo, self.field_edits, self.toc)
 
         def fin(err):
             if err:
                 if done:
                     done(err)
                 return
-            new_state = (tmp, None, set(), [], {})
+            new_state = (tmp, None, set(), [], {}, None)
 
             def go(st):
-                self.work = st[0]
+                self.work, self.toc = st[0], st[5]
                 self._reload_from(st[0], st[1], st[2])
             self._undo = []
             self._push(lambda: go(new_state), lambda: (go(state0), setattr(self, "_undo", state0[3])))
@@ -541,7 +579,7 @@ class Document(QObject):
 
     def refresh(self):
         self.stamp = self._stat()
-        self.work = self.path
+        self.work, self.toc = self.path, None
         self._undo, self._redo, self._clean = [], [], self._step
         self.clear_recovery()
         self._reload_from(self.path)
@@ -567,7 +605,7 @@ class Document(QObject):
             if "png" in a:
                 a["png"] = base64.b64encode(a["png"]).decode()
             items.append(a)
-        data = dict(path=self.path, work=self.work, stamp=self.stamp, annots=items, touched=sorted(self.touched),
+        data = dict(path=self.path, work=self.work, stamp=self.stamp, annots=items, touched=sorted(self.touched), toc=self.toc,
                     fields=[dict(f) for f in self.field_edits.values()])
         try:
             write_atomic(self._rec_path(), json.dumps(data))
@@ -604,9 +642,11 @@ class Document(QObject):
                 a["quads"] = [tuple(q) for q in a["quads"]]
             items.append(a)
         touched = {tuple(t) for t in d["touched"]}
-        old = (self.annots, self.touched)
+        old = (self.annots, self.touched, self.toc)
+        toc = [tuple(r) for r in d["toc"]] if d.get("toc") is not None else None
 
         def do():
+            self.toc = toc
             if d["work"] != self.path:
                 self.work = d["work"]
                 self._reload_from(self.work, items, touched)
@@ -620,7 +660,7 @@ class Document(QObject):
                         self.eng.submit(lambda e, j, f=f: self._check(e, f), E.P_VISIBLE, lambda j, f=f: self._restored_field(f, j))
 
         def undo():
-            self.annots, self.touched = old
+            self.annots, self.touched, self.toc = old
         self._push(do, undo)
 
     def _check(self, e, f):

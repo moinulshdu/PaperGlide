@@ -164,7 +164,8 @@ class SelectionBar(QFrame):
         b.setAccessibleName("More")
         m = QMenu(b)
         for k, n in (("strike", "Strike through"), ("squiggly", "Wavy underline"), ("note", "Highlight and add a note"), (None, None),
-                     ("lines", "Copy text with line breaks"), ("speak", "Read aloud from here"), ("find", "Find in all open PDFs"), ("web", "Search the web")):
+                     ("toc", "Add to contents"), ("toc1", "Add to contents as a subsection"), (None, None),
+                     ("lines", "Copy text with line breaks"), ("speak", "Read aloud from here"), ("sayas", "Say it like this\u2026"), ("find", "Find in all open PDFs"), ("web", "Search the web")):
             if k is None:
                 m.addSeparator()
             else:

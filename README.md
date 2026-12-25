@@ -31,8 +31,15 @@ macOS 15 or newer is needed. The installers are not signed with a paid certifica
 - **Jump and come back.** Click "Fig. 2" or "Eq. (3)" to go there, or point at it for a preview. **Back to page …** returns to the exact spot.
 - **Markup:** highlight, underline, strike through, text, notes, pen, shapes, signatures and forms, saved as standard PDF annotations.
 - **Many PDFs:** tabs at the top, left or right, named groups, and search in all open PDFs.
-- **Research tools:** figure and equation list, measuring from a scale bar, graph reader, table copy, notes to Word, BibTeX.
-- **Comfort:** night and sepia colors, read aloud, text recognition for scans, and everything is as you left it next time.
+- **Read Aloud for science.** A natural voice that skips citation numbers, says abbreviations in full, and reads units, formulas and equations in words. Save a paper as an MP3 for your phone.
+- **Contents for every PDF:** make your own sections and bookmarks and save them in the file.
+- **Graph reader:** axes and curves are read automatically, you correct what is wrong, and the data goes to Excel.
+- **Research tools:** figure and equation list, measuring from a scale bar, table copy, notes to Word, BibTeX.
+- **Comfort:** night and sepia colors, updates from the Help menu, text recognition for scans, and everything is as you left it next time.
+
+![Read Aloud follows the text and skips the citation numbers](docs/screenshots/read-aloud.png)
+
+![The graph reader with three curves](docs/screenshots/graph.png)
 
 ![A selection with an equation in the Snapshot panel](docs/screenshots/snapshot.png)
 
@@ -52,7 +59,7 @@ The first start asks before it installs the Python packages.
 
 ## Privacy
 
-Your PDFs stay on your computer. There is no account and no tracking. The internet is used only when you ask for it, for example to look up a DOI.
+Your PDFs stay on your computer. There is no account and no tracking. The internet is used only when you ask for it, for example to look up a DOI or to check for updates.
 
 ## Make the installers
 
@@ -62,7 +69,7 @@ See [docs/GITHUB_GUIDE.md](docs/GITHUB_GUIDE.md). GitHub builds all of them; no 
 
 The idea, features and design of PaperGlide are by moinulshdu (moinulshdu@gmail.com), who directed its development step by step. The code and documentation were written with the help of Claude, an AI assistant made by Anthropic (model: Claude Opus 5.6), December 2026.
 
-PaperGlide uses Qt for Python (LGPL), PDFium (BSD, Apache), pikepdf (MPL 2.0), RapidOCR (Apache), ONNX Runtime (MIT), NumPy, Pillow, and the fonts Inter, Caveat, Dancing Script, Great Vibes and Sacramento (SIL Open Font License).
+PaperGlide uses Qt for Python, PDFium, pikepdf, RapidOCR, ONNX Runtime, the Kokoro voice and more. Their licences are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 

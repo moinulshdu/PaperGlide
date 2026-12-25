@@ -20,7 +20,7 @@ PaperGlide reads, marks up and signs PDF files. On macOS, use Command (⌘) wher
 
 ## 2. Moving around
 
-- Contents lists the sections and subsections. If the PDF has no contents of its own, PaperGlide looks for headings in the text.
+- Contents lists the sections and subsections. If the PDF has no contents of its own, PaperGlide looks for headings in the text. You can change the list or make your own (section 18).
 - Page thumbnails shows every page as a small picture.
 - Click a mention such as "Fig. 2", "Eq. (3)", "Table 1" or "[12]" to jump there. Point at it for a moment to see a preview without leaving the page.
 - After a jump, **Back to page …** returns you to exactly where you were. **Top** goes to the first page.
@@ -37,7 +37,7 @@ PaperGlide reads, marks up and signs PDF files. On macOS, use Command (⌘) wher
 
 - Select from any word to any other word, also starting and ending in the middle of a line. A small bar offers Copy text, Copy as image, Save image, Highlight and Underline.
 - **Copy text** joins the lines of a paragraph and mends words split by a hyphen. The ⋯ menu can keep the line breaks.
-- **Copy as image** makes a picture of exactly the selected words and the equations between them. Words on the first and last line that you did not select are left out.
+- **Copy as image** makes a picture of exactly the selected words and the equations between them. Words on the first and last line that you did not select are left out. When your selection touches a part of a fraction, a root, a sum or a bracket, the whole piece is included.
 - The Snapshot icon opens a panel with the picture. Choose 300, 600 or 1200 dpi, a white or transparent background, and PNG, TIFF or PDF. PDF is vector and stays sharp at any size.
 - Snapshot can also follow a rectangle or take a whole page.
 - Double-click selects a word, triple-click a paragraph, Shift-click extends the selection.
@@ -95,9 +95,15 @@ In the thumbnails, select pages and drag them to a new place, rotate or delete t
 
 ## 14. Read a graph
 
-- Tools › Read a Graph: drag a rectangle around the graph.
-- Click two known points on each axis and type their values. Tick the box for a logarithmic axis.
-- Click on a curve to trace it by its color, or click single points. Copy the data or save it as CSV.
+- Tools › Read a Graph: drag a rectangle around the graph, with the numbers on its axes. Or right-click a figure and choose Read the Graph.
+- PaperGlide reads the axis numbers, finds logarithmic scales, and traces every curve or group of points by its color. For a scanned graph it recognizes the numbers first, which takes a few seconds.
+- **You have the last word.** Red points and red numbers look doubtful. Click an axis number to change it; empty the box to remove it.
+- The five tools: move points, add points, erase points, draw over a curve, and find a curve by its color. Undo works for everything.
+- Change an axis to linear, logarithmic or 1/x at the right. If the axes cannot be read, choose **Set the axes by clicking** and type four values.
+- For each curve you see the highest point, the width at half height and the area. Double-click a name to rename the curve.
+- Save for Excel puts all curves on one sheet and the measurements on another. CSV and Copy are there too.
+
+Where one curve hides another, the hidden part cannot be read.
 
 ## 15. Copy a table
 
@@ -107,10 +113,32 @@ Tools › Copy a Table: drag a rectangle around the table, check the cells, then
 
 Tools › Recognize Text makes scanned pages searchable. It runs on your computer. Save the PDF to keep the text.
 
-## 17. Read aloud and citations
+## 17. Read aloud
 
-- Tools › Read Aloud uses your computer's own voice and marks the sentence being read.
-- Tools › Copy Citation makes a BibTeX entry. Look up online asks doi.org for the complete one.
+- Tools › Read Aloud reads from the page you are on. To start at a word, select it and choose Read aloud from here.
+- It reads like a scientist: citation numbers are skipped, abbreviations are said in full as the paper defines them ("NCs" becomes "nanocrystals"), units, formulas and symbols become words, and equations are read from their layout.
+- The buttons go to the previous sentence, pause, go to the next one and stop. Space also pauses.
+- Choose a voice by its name: 20 American and 8 British ones. Heart is the standard one. Set the speed next to it.
+- The settings icon chooses what is read: citations, abbreviations, formulas, figure captions, equations and the reference list.
+- **Abbreviations and Your Own Words** lists what was found in the paper. Correct it, or add your own. Or select a word and choose **Say it like this**. Your words are kept for every paper.
+- **Save as Audio** makes an MP3 file with a chapter for each section. Send it to your phone and listen anywhere.
+
+The voice runs on your computer and needs no internet.
+
+## 18. Your own contents and bookmarks
+
+- Click the pen at the top of the Contents panel. Double-click a title to rename it; the icons add, delete, move and change the level.
+- Select words on the page and choose **Add to contents** in the ⋯ menu to make a section or a subsection.
+- Ctrl+B adds a bookmark at the place you are reading.
+- **Save contents in the PDF** keeps them in the file, so other PDF readers show them too.
+
+## 19. Citations
+
+Tools › Copy Citation makes a BibTeX entry. Look up online asks doi.org for the complete one.
+
+## 20. Updates
+
+Help › Check for Updates looks on GitHub for a newer version, shows what is new and installs it after you agree. It looks only when you click, unless you choose once a week. Your PDFs, tabs and settings stay.
 """),
 
     ("Quick Start", """
@@ -121,6 +149,7 @@ Tools › Recognize Text makes scanned pages searchable. It runs on your compute
 - Click the Vertical split icon to read two places at once.
 - Click "Fig. 2" or "Eq. (3)" in the text to jump there, then click **Back to page …** to return.
 - Press H and drag to highlight. Press V to go back to selecting.
+- Press Ctrl+Shift+R to listen. Citation numbers are skipped.
 - Press Ctrl+S to save.
 
 ## Make it the default
@@ -154,7 +183,8 @@ On macOS, use Command (⌘) for Ctrl.
 - **V** select, **S** snapshot, **H** highlight, **U** underline, **T** text, **N** note, **P** pen, **E** eraser, **G** signature
 - **Ctrl+C** copy text, **Ctrl+Shift+C** copy as image
 - **Ctrl+F** find, **Ctrl+Shift+F** find in all open PDFs, **F3** next (⌘G on macOS)
-- **Ctrl+M** measure (⇧⌘M on macOS), **Ctrl+Shift+R** read aloud
+- **Ctrl+M** measure (⇧⌘M on macOS), **Ctrl+Shift+R** read aloud, **Space** pause
+- **Ctrl+B** add a bookmark
 - **Delete** remove the selected markup, **Esc** back to selecting
 """),
 
@@ -183,7 +213,15 @@ The panel looks for captions such as "Figure 2". Unusual layouts can be missed. 
 
 ## Read aloud is silent
 
-It uses the voices of your computer. On Linux, install speech-dispatcher and espeak-ng.
+Check that the right loudspeaker or headphones are chosen in the settings of your computer. If you run PaperGlide from its source code, it offers to download the natural voice once; without it, the voices of your computer are used (on Linux, install speech-dispatcher and espeak-ng).
+
+## Read aloud says a word wrongly
+
+Select the word, open the ⋯ menu and choose Say it like this. Type it the way it sounds, for example "zinc blend".
+
+## The update did not work on a Mac
+
+PaperGlide must be in the Applications folder to replace itself. Otherwise it opens the new disk image: drag PaperGlide into Applications and choose Replace.
 
 ## Saving does not work
 
@@ -201,7 +239,8 @@ Tools › Open Settings Folder has a file named errors.log. Please send it with 
 - XFA forms (made with Adobe LiveCycle) and scripts inside PDFs do not run.
 - Comments, text boxes and stamps made in other programs are shown but cannot be edited, except highlights, underlines, notes, boxes, ellipses and drawings.
 - Contents, figures, tables and equations are found by looking at the page. Unusual layouts can give wrong or missing entries.
-- Copied tables and traced graphs are estimates. Check them before you use the numbers.
+- Copied tables and traced graphs are estimates. Check them before you use the numbers. Bar charts and several black curves that cross need your help.
+- Read Aloud decides from the layout what is a citation, an abbreviation or an equation. Unusual papers can fool it, and very long equations are only named, not read. The voices speak English.
 - Measurements are as exact as the scale bar and the line you draw.
 - Text recognition works best with printed English and Latin letters, not handwriting.
 - An image saved as PDF (vector) looks exactly like your selection, but the rest of the page is only hidden, not deleted. Do not use it to hide confidential text.
@@ -212,8 +251,9 @@ Tools › Open Settings Folder has a file named errors.log. Please send it with 
 # Privacy & Safety
 
 - Your PDFs stay on your computer. PaperGlide has no account, no tracking and no advertising.
-- PaperGlide uses the internet only when you ask it to: Look up online sends the DOI to doi.org, Search the web and web links open your browser, and Python Packages downloads packages when you confirm.
-- Text recognition and reading aloud run on your computer. Your system's voices may have their own settings.
+- PaperGlide uses the internet only when you ask it to: Look up online sends the DOI to doi.org, Search the web and web links open your browser, Check for Updates asks github.com for the newest version, and Python Packages downloads packages when you confirm.
+- Text recognition and reading aloud run on your computer. What is read is not sent anywhere.
+- An update is installed only when its fingerprint matches the one published on GitHub.
 - Scripts inside PDFs never run. Only web and email links are opened, never programs.
 - Saving writes a complete new file first and then replaces the old one, so a power cut does not damage your PDF.
 - The settings folder keeps your settings, recent files, kept signatures and unsaved markup. Deleting the folder removes them.
@@ -228,6 +268,8 @@ PaperGlide is written in Python.
 - **PDFium**, the PDF engine of the Chrome browser, draws pages and reads text (BSD and Apache licences), through pypdfium2.
 - **pikepdf** and qpdf write markup and page changes into the PDF (MPL 2.0 and Apache licences).
 - **RapidOCR** and ONNX Runtime recognize text (Apache and MIT licences).
+- **Kokoro** is the natural voice (Apache licence). Its pronunciation comes from the dictionaries of Misaki and a small network of g2p_en (Apache licence).
+- **libsndfile** writes MP3 files (LGPL licence).
 - **NumPy** and **Pillow** handle positions and pictures.
 
 ## Why it stays smooth

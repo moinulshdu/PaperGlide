@@ -10,14 +10,16 @@ ROOT = os.path.dirname(SPECPATH)
 VERSION = re.search(r'__version__ = "([^"]+)"', open(os.path.join(ROOT, "paperglide", "__init__.py"), encoding="utf-8").read()).group(1)
 ASSETS = os.path.join(ROOT, "paperglide", "assets")
 
-datas = [(ASSETS, "paperglide/assets"), (os.path.join(ROOT, "LICENSE"), ".")]
-binaries, hidden = [], ["PySide6.QtTextToSpeech", "PySide6.QtSvg", "PySide6.QtPrintSupport", "PySide6.QtNetwork"]
+if not os.path.exists(os.path.join(ASSETS, "voice", "kokoro.onnx")):
+    raise SystemExit("The voice is missing. Run first: python packaging/get_voice.py")
+datas = [(ASSETS, "paperglide/assets"), (os.path.join(ROOT, "LICENSE"), "."), (os.path.join(ROOT, "THIRD_PARTY_NOTICES.md"), ".")]
+binaries, hidden = [], ["PySide6.QtTextToSpeech", "PySide6.QtMultimedia", "soundfile", "PySide6.QtSvg", "PySide6.QtPrintSupport", "PySide6.QtNetwork"]
 for name in ("rapidocr_onnxruntime", "pypdfium2", "pypdfium2_raw", "pikepdf"):
     d, b, h = collect_all(name)
     datas += d
     binaries += b
     hidden += h
-for name in ("PySide6", "pypdfium2", "pikepdf", "numpy", "Pillow", "rapidocr-onnxruntime"):
+for name in ("PySide6", "pypdfium2", "pikepdf", "numpy", "Pillow", "rapidocr-onnxruntime", "onnxruntime", "soundfile"):
     datas += copy_metadata(name)
 
 a = Analysis([os.path.join(ROOT, "PaperGlide.pyw")], pathex=[ROOT], binaries=binaries, datas=datas, hiddenimports=hidden,

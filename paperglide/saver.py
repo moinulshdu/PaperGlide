@@ -318,7 +318,7 @@ def _text_form(pdf, a, W, H):
     return form
 
 
-def write(src, dst, annots, touched, fields=(), password=None, order=None, ocr=None, title=None):
+def write(src, dst, annots, touched, fields=(), password=None, order=None, ocr=None, title=None, toc=None):
     """Write src with the app's markup to dst.
 
     annots:  every annotation dict of the document
@@ -363,6 +363,8 @@ def write(src, dst, annots, touched, fields=(), password=None, order=None, ocr=N
                 pdf.pages[-1].obj.Rotate = r
                 keep.add(id(p))
             del pdf.pages[0:n]
+        if toc is not None:
+            write_contents(pdf, toc)
         enc = False
         if pdf.is_encrypted:
             enc = True
@@ -388,6 +390,33 @@ def write(src, dst, annots, touched, fields=(), password=None, order=None, ocr=N
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+
+
+def write_contents(pdf, toc):
+    """toc: [(level, title, page, y in view points)], the bookmarks that every reader shows as contents."""
+    from pikepdf import OutlineItem, PageLocation
+    with pdf.open_outline(max_depth=30) as ol:
+        ol.root.clear()
+        stack, ms = [], {}
+        for level, title, page, y in toc:
+            if not 0 <= page < len(pdf.pages):
+                continue
+            if page not in ms:
+                ms[page] = page_matrix(pdf.pages[page])[0]
+            x0, y0 = _inv(ms[page], 0, max(0.0, float(y)))
+            it = OutlineItem(title, page, PageLocation.XYZ, left=round(float(x0), 2), top=round(float(y0), 2))
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            (stack[-1][1].children if stack else ol.root).append(it)
+            stack.append((level, it))
+
+
+def moved_contents(toc, order):
+    """The same contents after pages were moved, turned or deleted."""
+    where = {}
+    for new, (old, _) in enumerate(order):
+        where.setdefault(old, new)
+    return [(lv, t, where[p], y) for lv, t, p, y in toc if p in where]
 
 
 def _write_fields(pdf, fields):

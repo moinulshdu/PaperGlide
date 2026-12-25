@@ -20,11 +20,13 @@ class Package:
 
 
 PACKAGES = [
-    Package("PySide6", "PySide6", True, "the window, menus and reading aloud"),
+    Package("PySide6", "PySide6", True, "the window and menus"),
     Package("pypdfium2", "pypdfium2", True, "drawing pages and reading their text"),
     Package("pikepdf", "pikepdf", True, "saving markup, forms and page changes"),
     Package("numpy", "numpy", True, "fast calculations with positions and pictures"),
     Package("Pillow", "PIL", True, "signatures and icons"),
+    Package("onnxruntime", "onnxruntime", False, "the natural voice"),
+    Package("soundfile", "soundfile", False, "saving a paper as an MP3 file"),
     Package("rapidocr-onnxruntime", "rapidocr_onnxruntime", False, "recognizing text in scanned pages",
             sys.version_info < (3, 13)),
 ]

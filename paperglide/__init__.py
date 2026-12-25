@@ -1,5 +1,5 @@
 """PaperGlide - a fast, clean PDF reader for Windows, macOS and Linux."""
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __date__ = "December 2026"
 __author__ = "moinulshdu"
 __email__ = "moinulshdu@gmail.com"

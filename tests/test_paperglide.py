@@ -174,20 +174,100 @@ def test_search_finds_broken_words(win):
     win.show_panel("search", False)
 
 
-def test_graph_trace():
-    from PySide6.QtCore import QPointF
-    from PySide6.QtGui import QColor, QImage, QPainter, QPen
-    from paperglide.dialogs import trace
-    im = QImage(600, 400, QImage.Format.Format_RGB32)
-    im.fill(QColor("white"))
-    p = QPainter(im)
-    p.setPen(QPen(QColor("#1d5fb4"), 3))
-    f = lambda x: 200 - 120 * math.sin(x / 70)
-    for x in range(20, 579):
-        p.drawLine(QPointF(x, f(x)), QPointF(x + 1, f(x + 1)))
-    p.end()
-    got = trace(im, 300, f(300), (0, 0, 600, 400))
-    assert len(got) > 540 and max(abs(y - f(x)) for x, y in got) < 4
+def _page(win, name, k=0):
+    from paperglide.analysis import index_page
+    n = 900 + len(name)
+    win.eng.register(n, os.path.join(HERE, name))
+    pt = win.eng.call(lambda e, j: e.text(n, k))
+    return n, pt, win.eng.call(lambda e, j: index_page(e, n, k, 1))
+
+
+def test_whole_equation_in_picture(win):
+    """A drag that ends too high or too low still copies the whole fraction."""
+    _, pt, _ = _page(win, "equations.pdf")
+    a = pt.text.find("E", pt.text.find("gap is"))
+    shape = T.shape_of(pt, a, pt.text.find("1.8e") + 3)
+    assert shape[0][0][2] > 408 and not shape[0][1]
+    shape = T.shape_of(pt, a, pt.text.find("2R2", a) + 1)          # but not the terms that were not selected
+    assert 288 < shape[0][0][2] < 297
+
+
+def test_contents_are_saved(win, tmp_path):
+    import pikepdf
+    from paperglide import saver
+    toc = [(0, "First", 0, 100.0), (1, "Inside", 0, 300.0), (0, "Last", 1, 50.0)]
+    f = str(tmp_path / "toc.pdf")
+    saver.write(os.path.join(HERE, "sample.pdf"), f, [], set(), toc=toc)
+    win.eng.register(950, f)
+    got = win.eng.call(lambda e, j: e.outline(950))
+    assert [g[:3] for g in got] == [t[:3] for t in toc] and all(abs(g[3] - t[3]) < 1.5 for g, t in zip(got, toc))
+    assert saver.moved_contents(toc, [(1, 0), (0, 0)]) == [(0, "First", 1, 100.0), (1, "Inside", 1, 300.0), (0, "Last", 0, 50.0)]
+    with pikepdf.open(f) as pdf, pdf.open_outline() as ol:
+        assert len(ol.root) == 2
+
+
+def test_reads_like_a_scientist(win):
+    from paperglide import science
+    _, pt, ix = _page(win, "science.pdf")
+    ab = science.find_abbreviations(pt.text)
+    assert ab["NC"] == "nanocrystal" and ab["QY"] == "quantum yield"
+    t = " ".join(i["say"] for i in science.page_items(science.Reader(ab), pt, ix))
+    assert "nanocrystals have found use as fluorescent probes in neuroscience applications; one goal" in t          # citation 14,243 is skipped
+    assert "fourteen thousand two hundred forty-three particles" in t                                                 # a real number is not
+    for q in ("Figure three A", "three point two nanometer cadmium selenide nanocrystals", "times ten to the fifth", "twenty-five degrees Celsius", "titanium dioxide",
+              "E sub G equals E bulk plus the fraction", "A nanocrystal of this size", "grams per cubic centimeter", "chloride ions"):
+        assert q in t, (q, t)
+    r = science.Reader(ab, {"NC": "tiny crystal"}, dict(citations=False))
+    assert "tiny crystals" in science.polish("".join(x[0] for x in r.say("The NCs glow")))
+
+
+def test_pronunciation():
+    from paperglide.pronounce import Speller
+    s = Speller()
+    assert s.word("nanocrystals").endswith("z") and s.word("photoluminescence") and s.word("TEM").count(" ") == 2
+    assert s.sounds("lead sulfide").startswith("l\u02c8\u025bd") and s.sounds("results lead to").count("l\u02c8id") == 1
+    assert Speller(True).sounds("water") != s.sounds("water")
+
+
+def test_graph_is_read(win):
+    import numpy as np
+    from PySide6.QtGui import QImage
+    from paperglide import graphread as G
+    n, pt, _ = _page(win, "graph.pdf")
+    w, h = pt.w, pt.h
+    im = win.eng.call(lambda e, j: e.render(n, 0, 3, (0, 0, w, h))).convertToFormat(QImage.Format.Format_RGB888)
+    a = np.frombuffer(im.constBits(), np.uint8).reshape(im.height(), im.bytesPerLine())[:, :im.width() * 3].reshape(im.height(), im.width(), 3)
+    g = G.read_graph(a, G.words_from_page(pt, (0, 0, w, h), 3))
+    peaks = {c["name"]: G.measure(G.data_of(c, g["x"], g["y"]))["peak_x"] for c in g["curves"]}
+    assert set(peaks) == {"small", "medium", "large"} and abs(peaks["small"] - 480) < 1 and abs(peaks["medium"] - 540) < 1 and abs(peaks["large"] - 600) < 1
+    assert G.value_of("10^\u22125") == 1e-5 and G.value_of("1,200") == 1200 and G.value_of("nm") is None
+    x = G.Axis([(1, 100), (10, 200), (100, 300), (1000, 400), (50, 500)])
+    assert x.scale == "log" and [m["ok"] for m in x.marks] == [True] * 4 + [False] and abs(x.value(250) - 31.6) < .1
+    p = G.draw_over([[k, 5.0, False] for k in range(100)], [(20, 9), (30, 9)])
+    assert all(q[1] == 9 for q in p if 20 <= q[0] <= 30) and p[0][1] == 5
+
+
+def test_excel_file():
+    import io
+    import zipfile
+    import xml.dom.minidom
+    from paperglide import sheets
+    z = zipfile.ZipFile(io.BytesIO(sheets.xlsx([("Data", [["a & b", "y"], [1.5, float("nan")]]), ("Data", [["x"]])])))
+    for n in z.namelist():
+        xml.dom.minidom.parseString(z.read(n))
+    assert b"<v>1.5</v>" in z.read("xl/worksheets/sheet1.xml")
+
+
+def test_update_is_recognized():
+    import json
+    from paperglide import updates
+    d = dict(tag_name="v99.0.0", body="Hello\n\n## What's new\n\n- One\n\n## Download\n\nx", html_url="https://evil.example/", assets=[
+        dict(name="PaperGlide-99.0.0-Windows-Setup.exe", size=5, digest="sha256:" + "a" * 64, browser_download_url=updates.FROM + "v99.0.0/PaperGlide-99.0.0-Windows-Setup.exe"),
+        dict(name="PaperGlide-99.0.0-Linux-amd64.deb", size=5, browser_download_url="https://evil.example/x.deb")])
+    r = updates.read(json.dumps(d), "windows")
+    assert r["notes"] == "- One" and r["sha256"] == "a" * 64 and r["page"] == updates.PAGE
+    assert updates.read(json.dumps(d), "deb")["url"] == ""                       # only files of our own repository
+    assert updates.read(json.dumps(dict(d, tag_name="v1.0.0")), "windows") is None
 
 
 def test_ocr_spaces():

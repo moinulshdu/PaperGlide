@@ -24,16 +24,16 @@ A public repository builds for free. A private one uses your monthly free minute
 ## Part 3. Make the release
 
 1. On the GitHub page, click **Releases** at the right, then **Draft a new release** (or **Create a new release**).
-2. Click **Choose a tag** (or **Select tag**), type `v1.0.0` and click **Create new tag**. The tag must be `v` followed by the version, or the build stops with a message.
-3. Title: `PaperGlide 1.0.0`. Paste the text for 1.0.0 from `CHANGELOG.md` as the description.
+2. Click **Choose a tag** (or **Select tag**), type `v1.1.0` and click **Create new tag**. The tag must be `v` followed by the version, or the build stops with a message.
+3. Title: `PaperGlide 1.1.0`. Paste the text for 1.1.0 from `CHANGELOG.md` as the description.
 4. Click **Publish release**.
 5. The build starts by itself. When it has finished, the release page has these files:
 
-   - `PaperGlide-1.0.0-Windows-Setup.exe`
-   - `PaperGlide-1.0.0-macOS-AppleSilicon.dmg`
-   - `PaperGlide-1.0.0-macOS-Intel.dmg`
-   - `PaperGlide-1.0.0-Linux-x86_64.AppImage`
-   - `PaperGlide-1.0.0-Linux-amd64.deb`
+   - `PaperGlide-1.1.0-Windows-Setup.exe`
+   - `PaperGlide-1.1.0-macOS-AppleSilicon.dmg`
+   - `PaperGlide-1.1.0-macOS-Intel.dmg`
+   - `PaperGlide-1.1.0-Linux-x86_64.AppImage`
+   - `PaperGlide-1.1.0-Linux-amd64.deb`
 
 The link for your website is `https://github.com/moinulshdu/PaperGlide/releases/latest`.
 
@@ -47,9 +47,9 @@ If a download failed or a server was busy, click **Re-run jobs › Re-run failed
 
 ## Later versions
 
-1. Change `__version__` in `paperglide/__init__.py` (for example `1.0.1`) and add a section to `CHANGELOG.md`.
+1. Change `__version__` in `paperglide/__init__.py` (for example `1.1.1`) and add a section to `CHANGELOG.md`.
 2. In GitHub Desktop, write a summary, click **Commit to main**, then **Push origin**.
-3. Do Part 3 again with the new tag, for example `v1.0.1`.
+3. Do Part 3 again with the new tag, for example `v1.1.1`.
 
 Installing a new version replaces the old one and keeps all settings.
 

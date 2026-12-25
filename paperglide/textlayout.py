@@ -213,6 +213,119 @@ def clean_text(pt, a, b, join=True):
 
 
 # ------------------------------------------------------------------ exact picture of a selection
+# ------------------------------------------------------------------ equations
+_AXIS = set("=+\u2212<>\u2264\u2265\u2248\u2261\u221d\u00b1\u00d7\u2192")
+_TALL_OPERATORS = set("\u222b\u222c\u222d\u222e\u2211\u220fXZPYR\u221a")          # TeX fonts give letters for these
+
+
+_MATHS = _AXIS | _TALL_OPERATORS - set("XZPYR") | set("\u2202\u2207\u221e\u27e8\u27e9\u210f\u0127\u03b1\u03b2\u03b3\u03b4\u03b5\u03b8\u03bb\u03bc\u03c0\u03c1\u03c3\u03c4\u03c6\u03d5\u03c8\u03c9\u0394\u2206\u03a8\u03a6\u03a9")
+
+
+def stacks_of(pt):
+    """Pieces of equations: [(characters, [(x0, x1, characters)], height of the middle line)].
+
+    An equation is stored as many short lines. The lines that belong together make
+    one group; inside it, a fraction, a sum with its limits, a root or a pair of tall
+    brackets is one piece that must not be cut.
+    """
+    if getattr(pt, "stacks", None) is not None:
+        return pt.stacks
+    body, lines = body_size(pt), lines_of(pt)
+    group = list(range(len(lines)))
+
+    def root(k):
+        while group[k] != k:
+            group[k] = group[group[k]]
+            k = group[k]
+        return k
+    short = [q.b - q.a <= 30 and not re.search(r"[A-Za-z]{4}", "".join(pt.chars[q.a:q.b])) for q in lines]
+    for i, p in enumerate(lines):
+        for j in range(i + 1, min(len(lines), i + 14)):
+            q = lines[j]
+            if j == i + 1 and short[i] and short[j] and min(p.y1, q.y1) - max(p.y0, q.y0) > -1.15 * body and max(p.x0, q.x0) - min(p.x1, q.x1) < 40:
+                group[root(j)] = root(i)           # the next piece of the same equation
+                continue
+            ov = min(p.y1, q.y1) - max(p.y0, q.y0)
+            gap = max(p.x0, q.x0) - min(p.x1, q.x1)
+            lo, hi = (p, q) if p.y1 - p.y0 < q.y1 - q.y0 else (q, p)
+            if gap < 45 and ov > .3 * min(p.y1 - p.y0, q.y1 - q.y0) or \
+                    gap < 0 and ov > -.35 * body and q.a - p.b < 4 and (
+                        lo.size < .85 * body or lo.b - lo.a < 40 and (lo.x1 - lo.x0 < .8 * (hi.x1 - hi.x0) and lo.x0 - hi.x0 > 3 or hi.b - hi.a < 40)):
+                group[root(j)] = root(i)
+    sets = {}
+    for k in range(len(lines)):
+        sets.setdefault(root(k), []).append(lines[k])
+    out = []
+    bx, ch = pt.box, pt.chars
+    for ls in sets.values():
+        if len(ls) < 2 or max(q.y1 for q in ls) - min(q.y0 for q in ls) < 1.45 * body:
+            continue
+        idx = [k for q in ls for k in range(q.a, q.b) if bx[k, 2] > bx[k, 0] and not ch[k].isspace()]
+        if len(idx) < 3 or len(idx) > 900 or not any(ch[k] in _MATHS or ord(ch[k]) < 32 for k in idx):
+            continue
+        mid = lambda k: (bx[k, 1] + bx[k, 3]) / 2
+        ax = [mid(k) for k in idx if ch[k] in _AXIS]
+        centre = (min(bx[k, 1] for k in idx) + max(bx[k, 3] for k in idx)) / 2
+        axis = float(min(ax, key=lambda v: abs(v - centre))) if ax else float(np.median([mid(k) for k in idx if pt.size[k] > .85 * body] or [mid(k) for k in idx]))
+        tall = [k for k in idx if bx[k, 3] - bx[k, 1] > 1.55 * body]
+        off = sorted((k for k in idx if abs(mid(k) - axis) > .3 * body and k not in tall), key=lambda k: (mid(k) > axis, bx[k, 0]))
+        parts, used = [], set()
+        for k in off:                                   # words above or below the main line
+            side = mid(k) > axis
+            if parts and parts[-1][3] == side and bx[k, 0] - parts[-1][1] < .75 * body:
+                parts[-1][1] = max(parts[-1][1], float(bx[k, 2]))
+                parts[-1][2].append(k)
+            else:
+                parts.append([float(bx[k, 0]), float(bx[k, 2]), [k], side])
+            used.add(k)
+        for k in idx:
+            if k not in used:
+                parts.append([float(bx[k, 0]), float(bx[k, 2]), [k], None])
+        fence = sorted((k for k in tall if ch[k] not in _TALL_OPERATORS), key=lambda k: bx[k, 0])
+        open_ = []
+        for k in fence:                                 # tall brackets of the same height make a pair
+            m = next((o for o in reversed(open_) if abs((bx[o, 3] - bx[o, 1]) - (bx[k, 3] - bx[k, 1])) < 2 and abs(mid(o) - mid(k)) < 2), None)
+            if m is None:
+                open_.append(k)
+            else:
+                open_.remove(m)
+                parts.append([float(bx[m, 0]), float(bx[k, 2]), [m, k], None])
+        parts.sort(key=lambda q: q[0])
+        atoms = []
+        for x0, x1, ks, _ in parts:
+            small = max(pt.size[k] for k in ks) < .86 * body
+            if atoms and (x0 < atoms[-1][1] - .4 or small and x0 < atoms[-1][1] + 1.4):
+                atoms[-1][1] = max(atoms[-1][1], x1)
+                atoms[-1][2] += ks
+            else:
+                atoms.append([x0, x1, list(ks)])
+        out.append((sorted(set(idx)), [(p, q, sorted(set(ks))) for p, q, ks in atoms], axis))
+    try:
+        pt.stacks = out
+    except AttributeError:
+        pass
+    return out
+
+
+def whole_pieces(pt, a, b):
+    """Characters outside a..b that complete the pieces of equations touched by the selection."""
+    extra = set()
+    body = body_size(pt)
+    for idx, atoms, axis in stacks_of(pt):
+        inside = [k for k in idx if a <= k < b]
+        if not inside or len(inside) == len(idx):
+            continue
+        left = float("-inf") if a <= idx[0] else min(float(pt.box[k, 0]) for k in inside)
+        right = float("inf") if b > idx[-1] else max(float(pt.box[k, 2]) for k in inside)
+        k = max(inside)
+        if b - 1 == k and abs((pt.box[k, 1] + pt.box[k, 3]) / 2 - axis) > .3 * body and atoms[-1][1] - right < 2.4 * body:
+            right = float("inf")                       # the drag ended on a raised or lowered sign at the very end
+        for x0, x1, ks in atoms:
+            if x1 > left + .3 and x0 < right - .3:
+                extra.update(k for k in ks if not a <= k < b)
+    return extra
+
+
 def shape_of(pt, a, b, pad=2.0):
     """The selected region as blocks for a picture that follows the text.
 
@@ -221,9 +334,9 @@ def shape_of(pt, a, b, pad=2.0):
     the first and last lines (or in a neighbouring column) that were not selected.
     """
     runs = []
+    extra = whole_pieces(pt, a, b)
     for ln in lines_of(pt):
-        s, e = max(a, ln.a), min(b, ln.b)
-        idx = [k for k in range(s, e) if pt.box[k, 2] > pt.box[k, 0] and not pt.chars[k].isspace()]
+        idx = [k for k in range(ln.a, ln.b) if (a <= k < b or k in extra) and pt.box[k, 2] > pt.box[k, 0] and not pt.chars[k].isspace()]
         if idx:
             bb = pt.box[idx]
             runs.append([float(bb[:, 0].min()), min(ln.y0, float(bb[:, 1].min())), float(bb[:, 2].max()),
@@ -255,7 +368,7 @@ def shape_of(pt, a, b, pad=2.0):
             if ln.y1 < rect[1] or ln.y0 > rect[3] or ln.x1 < rect[0] or ln.x0 > rect[2]:
                 continue
             for s, e in ((ln.a, min(ln.b, a)), (max(ln.a, b), ln.b)):
-                idx = [k for k in range(s, e) if bx[k, 2] > bx[k, 0] and not ch[k].isspace()]
+                idx = [k for k in range(s, e) if k not in extra and bx[k, 2] > bx[k, 0] and not ch[k].isspace()]
                 if not idx:
                     continue
                 q = bx[idx]

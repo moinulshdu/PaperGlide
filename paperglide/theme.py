@@ -51,6 +51,7 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {{ bac
   padding: 7px 10px; selection-background-color: {accent}; selection-color: {accentink}; }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border: 1px solid {accent}; }}
 #panel QLineEdit, #side QLineEdit {{ background: {card}; }}
+QTreeWidget QLineEdit {{ padding: 0 4px; border-radius: 5px; border: 1px solid {accent}; background: {card}; }}
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; border: 0; }}
 QComboBox::drop-down {{ border: 0; width: 22px; }}
 QComboBox QAbstractItemView {{ background: {card}; border: 1px solid {line}; selection-background-color: {on}; selection-color: {ink}; }}

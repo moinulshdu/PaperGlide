@@ -66,6 +66,9 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest -q tests
 
+      - name: Natural voice
+        run: python packaging/get_voice.py
+
       - name: Build the app
         run: python -m PyInstaller --noconfirm packaging/paperglide.spec
 

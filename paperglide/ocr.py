@@ -100,6 +100,19 @@ def add_spaces(text, crop):
     return re.sub(r" ([.,;:)\]])", r"\1", out)
 
 
+_engine = None
+
+
+def words_in(a):
+    """[(text, x0, y0, x1, y1)] in a picture (RGB array): the numbers of a graph that has no text of its own."""
+    global _engine
+    if _engine is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _engine = RapidOCR()
+    res, _ = _engine(a[..., ::-1].copy())
+    return [(t.strip(), min(p[0] for p in b), min(p[1] for p in b), max(p[0] for p in b), max(p[1] for p in b)) for b, t, s in res or [] if float(s) > .4]
+
+
 def worker(folder):
     """Runs in the helper process: reads 0.png, 1.png ... and writes 0.json, 1.json ..."""
     from rapidocr_onnxruntime import RapidOCR

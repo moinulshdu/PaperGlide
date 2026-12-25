@@ -10,7 +10,9 @@ DEFAULTS = {
     "active": 0, "groups": {}, "group_order": [], "collapsed": [], "positions": {}, "signatures": [],
     "colors": {"highlight": "#ffd23f", "line": "#c2410c", "text": "#1b2430", "pen": "#1d5fb4", "note": "#ffd23f"},
     "pen_width": 2.0, "text_size": 12.0, "author": "", "restore": True, "linked": False, "side_width": 300,
-    "panel_width": 280, "right_width": 330, "last_dir": "", "speech_rate": 0.0, "markup": "underline", "shape": "rect",
+    "panel_width": 280, "right_width": 330, "last_dir": "", "voice": "af_heart", "voice_speed": 1.0, "say": {},
+    "read": {"citations": True, "abbreviations": True, "equations": "words", "captions": True, "references": False, "formulas": True},
+    "check_updates": False, "last_check": 0, "skip_version": "", "markup": "underline", "shape": "rect",
     "snap": "text", "sash": 0.5, "figdpi": 600,
 }
 
@@ -45,7 +47,7 @@ class Settings(dict):
             for k, v in saved.items():
                 if k in DEFAULTS and (isinstance(v, type(DEFAULTS[k])) or isinstance(DEFAULTS[k], (int, float)) and isinstance(v, (int, float))
                                       or k == "zoom"):
-                    if isinstance(v, dict) and k == "colors":
+                    if isinstance(v, dict) and k in ("colors", "read"):
                         self[k].update(v)
                     else:
                         self[k] = v

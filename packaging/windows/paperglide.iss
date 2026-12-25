@@ -1,7 +1,7 @@
 ; Inno Setup recipe: makes PaperGlide-<version>-Windows-Setup.exe from dist\PaperGlide
 ; Usage: ISCC /DAppVersion=1.0.0 packaging\windows\paperglide.iss
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 
 [Setup]
@@ -60,3 +60,11 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 [Run]
 Filename: "{app}\PaperGlide.exe"; Description: "Start PaperGlide"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\PaperGlide.exe"; Flags: nowait; Check: Relaunch
+
+[Code]
+{ an update from inside PaperGlide starts the new version again }
+function Relaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
