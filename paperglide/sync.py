@@ -1,4 +1,4 @@
-"""Keeps words, reading places and voice choices the same on all devices, through a hidden folder in the user's own Google Drive.
+"""Keeps words, reading places and voice choices the same on all devices, through a folder in the user's own Google Drive.
 
 This file has no window and no network code, so that the computer and the phone apps use the very same rules:
 
@@ -19,7 +19,8 @@ import time
 
 from . import library
 
-SCOPE = "https://www.googleapis.com/auth/drive.appdata"
+SCOPE = "https://www.googleapis.com/auth/drive.file"        # only files that PaperGlide made itself. Google refuses its hidden folder (drive.appdata) with a sign-in code.
+FOLDER, KIND = "PaperGlide Sync", "application/vnd.google-apps.folder"
 AUTH = "https://oauth2.googleapis.com"
 API = "https://www.googleapis.com"
 FORMAT = 1
@@ -434,7 +435,7 @@ class Sync:
         d = _json(t)
         if code != 200 or not d.get("device_code"):
             e = d.get("error") if isinstance(d.get("error"), str) else ""
-            raise Trouble({"invalid_client": "Google does not know this client file. Its type must be \u201cTVs and Limited Input devices\u201d.", "invalid_scope": "Google did not allow the hidden folder. Check that the Google Drive API is enabled.",
+            raise Trouble({"invalid_client": "Google does not know this client file. Its type must be \u201cTVs and Limited Input devices\u201d.", "invalid_scope": "Google refused the permission that PaperGlide asks for. Please look for a newer version of PaperGlide.",
                            "org_internal": "This Google project works only inside its organization. Choose \u201cExternal\u201d as the audience."}.get(e, "Google did not start the sign-in (%s)." % (d.get("error_description") or e or code)))
         url = d.get("verification_url") or d.get("verification_uri") or "https://www.google.com/device"
         if not re.match(r"https://([\w-]+\.)*google\.com/", url):
@@ -479,22 +480,40 @@ class Sync:
             raise SignIn("Google asks you to connect again. Nothing was lost.")
         raise Trouble("Google Drive does not answer at the moment (%s)." % code)
 
+    WHAT = "id,name,mimeType,md5Checksum,size,createdTime"
+
+    def _list(self):
+        """(the files of the devices, PaperGlide's folders); Google shows PaperGlide nothing but what it made itself."""
+        files, folders, tok = [], [], ""
+        while True:
+            code, t = yield from self._ask("GET", API + "/drive/v3/files?q=trashed%%3Dfalse&pageSize=200&fields=nextPageToken,files(%s)" % self.WHAT + ("&pageToken=" + tok if tok else ""))
+            if code != 200:
+                self._fail(code, t)
+            d = _json(t)
+            for f in d.get("files", []):
+                if re.fullmatch(r"[\w-]{5,200}", f.get("id", "")):
+                    if f.get("mimeType") == KIND and f.get("name") == FOLDER:
+                        folders.append(f)
+                    elif re.fullmatch(r"device-[0-9a-f]{12}\.json", f.get("name", "")):
+                        files.append(f)
+            tok = re.sub(r"[^\w~!.=-]", "", d.get("nextPageToken") or "")
+            if not tok:
+                return files, sorted(folders, key=lambda f: (f.get("createdTime", ""), f["id"]))
+
     def run(self):
         """One round: read what is new, then write what is new here.
 
         Yields requests, and dict(take=True) once when something arrived: the app then calls note() and take(), and shows the result.
         """
         self.inc, self.inc_seen, self.inc_names = {}, {}, {}
-        files, tok = [], ""
-        while True:
-            code, t = yield from self._ask("GET", API + "/drive/v3/files?spaces=appDataFolder&pageSize=200&fields=nextPageToken,files(id,name,md5Checksum,size,createdTime)" + ("&pageToken=" + tok if tok else ""))
-            if code != 200:
-                self._fail(code, t)
+        files, folders = yield from self._list()
+        if self.mine and all(f["id"] != self.mine for f in files):         # Google's list can be a little late with a new file
+            code, t = yield from self._ask("GET", API + "/drive/v3/files/%s?fields=%s,trashed" % (self.mine, self.WHAT))
             d = _json(t)
-            files += [f for f in d.get("files", []) if re.fullmatch(r"device-[0-9a-f]{12}\.json", f.get("name", "")) and re.fullmatch(r"[\w-]{5,200}", f.get("id", ""))]
-            tok = re.sub(r"[^\w~!.=-]", "", d.get("nextPageToken") or "")
-            if not tok:
-                break
+            if code == 200 and not d.get("trashed") and d.get("id") == self.mine:
+                files.append(d)
+            elif code not in (200, 404):
+                self._fail(code, t)
         newest = False
         own = "device-%s.json" % self.dev
         here = {f["id"]: f for f in files}
@@ -528,9 +547,14 @@ class Sync:
             if mine:
                 code, t = yield from self._ask("PATCH", API + "/upload/drive/v3/files/%s?uploadType=media&fields=id,md5Checksum" % mine[0]["id"], body)
             else:
+                if not folders:
+                    code, t = yield from self._ask("POST", API + "/drive/v3/files?fields=id", json.dumps(dict(name=FOLDER, mimeType=KIND, description="PaperGlide keeps your words and reading places here, so that all your devices have the same ones.")))
+                    if code not in (200, 201) or not _json(t).get("id"):
+                        self._fail(code, t)
+                    folders = [_json(t)]
                 b = "pg" + "%016x" % random.getrandbits(64)
                 body = "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n%s\r\n--%s\r\nContent-Type: application/json\r\n\r\n%s\r\n--%s--" % (
-                    b, json.dumps(dict(name=own, parents=["appDataFolder"], mimeType="application/json")), b, body, b)
+                    b, json.dumps(dict(name=own, parents=[folders[0]["id"]], mimeType="application/json")), b, body, b)
                 code, t = yield from self._ask("POST", API + "/upload/drive/v3/files?uploadType=multipart&fields=id,md5Checksum", body, "multipart/related; boundary=" + b)
             if code not in (200, 201):
                 self._fail(code, t)
@@ -549,14 +573,11 @@ class Sync:
 
     def erase(self):
         """Removes PaperGlide's files from Google Drive and ends the permission of all devices; the words on each device stay."""
-        code, t = yield from self._ask("GET", API + "/drive/v3/files?spaces=appDataFolder&pageSize=200&fields=files(id,name)")
-        if code != 200:
-            self._fail(code, t)
-        for f in _json(t).get("files", []):
-            if re.fullmatch(r"[\w-]{5,200}", f.get("id", "")):
-                code, t = yield from self._ask("DELETE", API + "/drive/v3/files/" + f["id"])
-                if code not in (200, 204, 404):
-                    self._fail(code, t)
+        files, folders = yield from self._list()
+        for f in files + folders:
+            code, t = yield from self._ask("DELETE", API + "/drive/v3/files/" + f["id"])
+            if code not in (200, 204, 404):
+                self._fail(code, t)
         try:                                                     # Google takes the permission from all devices at once, so this is done only here
             yield from self._ask("POST", AUTH + "/revoke", self._form(token=self.secret["refresh"]), "application/x-www-form-urlencoded", False)
         except Trouble:

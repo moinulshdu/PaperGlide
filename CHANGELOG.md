@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1 (December 2026)
+
+- **Sync connects again.** Google now refuses the hidden folder that 1.4.0 asked for ("Google did not allow the hidden folder"). PaperGlide uses a normal folder, **PaperGlide Sync**, in your Google Drive instead. It still sees only the files that it made itself.
+- The guide **Sync Your Devices** now shows the page **Branding**, which Google wants before you can publish the project.
+
 ## 1.4.0 (December 2026)
 
 ### New

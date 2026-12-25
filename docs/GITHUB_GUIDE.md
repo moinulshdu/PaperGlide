@@ -24,16 +24,16 @@ A public repository builds for free. A private one uses your monthly free minute
 ## Part 3. Make the release
 
 1. On the GitHub page, click **Releases** at the right, then **Draft a new release** (or **Create a new release**).
-2. Click **Choose a tag** (or **Select tag**), type `v1.4.0` and click **Create new tag**. The tag must be `v` followed by the version, or the build stops with a message.
-3. Title: `PaperGlide 1.4.0`. Paste the text for 1.4.0 from `CHANGELOG.md` as the description.
+2. Click **Choose a tag** (or **Select tag**), type `v1.4.1` and click **Create new tag**. The tag must be `v` followed by the version, or the build stops with a message.
+3. Title: `PaperGlide 1.4.1`. Paste the text for 1.4.1 from `CHANGELOG.md` as the description.
 4. Click **Publish release**.
 5. The build starts by itself. When it has finished, the release page has these files:
 
-   - `PaperGlide-1.4.0-Windows-Setup.exe`
-   - `PaperGlide-1.4.0-macOS-AppleSilicon.dmg`
-   - `PaperGlide-1.4.0-macOS-Intel.dmg`
-   - `PaperGlide-1.4.0-Linux-x86_64.AppImage`
-   - `PaperGlide-1.4.0-Linux-amd64.deb`
+   - `PaperGlide-1.4.1-Windows-Setup.exe`
+   - `PaperGlide-1.4.1-macOS-AppleSilicon.dmg`
+   - `PaperGlide-1.4.1-macOS-Intel.dmg`
+   - `PaperGlide-1.4.1-Linux-x86_64.AppImage`
+   - `PaperGlide-1.4.1-Linux-amd64.deb`
 
 The link for your website is `https://github.com/moinulshdu/PaperGlide/releases/latest`.
 

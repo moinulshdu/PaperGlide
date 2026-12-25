@@ -1,4 +1,4 @@
-"""A stand-in for Google's sign-in and the hidden Drive folder, so that sync can be tested without the internet."""
+"""A stand-in for Google's sign-in and Google Drive, so that sync can be tested without the internet."""
 import email.utils
 import hashlib
 import json
@@ -18,6 +18,7 @@ class Google:
         self.offline = self.full = self.broken = self.revoked = False
         self.allow = True                    # the user has already said yes
         self.skew = 0
+        self.late = set()                    # files that the list does not show yet
         self.lock = threading.Lock()
 
     def handle(self, q):
@@ -28,6 +29,15 @@ class Google:
             code, body = self._do(q)
             self.log.append((q["headers"].get("X-HTTP-Method-Override") or q["method"], urlsplit(q["url"]).path, code))
             return dict(status=code, body=body if isinstance(body, str) else json.dumps(body), date=email.utils.formatdate(time.time() + self.skew, usegmt=True))
+
+    def about(self, i):
+        f = self.files[i]
+        r = dict(id=i, name=f["name"], createdTime=f["t"], mimeType="application/vnd.google-apps.folder" if f.get("folder") else "application/json", trashed=bool(f.get("trash") or self.files.get(f.get("parent"), {}).get("trash")))
+        return r if f.get("folder") else dict(r, size=str(len(f["body"].encode())), md5Checksum=hashlib.md5(f["body"].encode()).hexdigest())
+
+    @property
+    def devices(self):
+        return {i: f for i, f in self.files.items() if not f.get("folder") and not self.about(i)["trashed"]}
 
     def token(self):
         self.n += 1
@@ -49,6 +59,8 @@ class Google:
             if f.get("client_id") != CLIENT:
                 return 401, dict(error="invalid_client")
             if u.path == "/device/code":
+                if f["scope"] != "https://www.googleapis.com/auth/drive.file":        # as measured in December 2026, whatever the documentation says
+                    return 400, dict(error="invalid_scope", error_description="Invalid device flow scope: " + f["scope"])
                 self.n += 1
                 self.codes["dc%d" % self.n] = 0
                 return 200, dict(device_code="dc%d" % self.n, user_code="ABCD-EFGH", verification_url="https://www.google.com/device", expires_in=1800, interval=1)
@@ -59,7 +71,7 @@ class Google:
                 self.n += 1
                 rt = "rt%d" % self.n
                 self.refresh.add(rt)
-                return 200, dict(access_token=self.token(), refresh_token=rt, expires_in=3600, scope="https://www.googleapis.com/auth/drive.appdata")
+                return 200, dict(access_token=self.token(), refresh_token=rt, expires_in=3600, scope="https://www.googleapis.com/auth/drive.file")
             if f["refresh_token"] not in self.refresh:
                 return 400, dict(error="invalid_grant")
             return 200, dict(access_token=self.token(), expires_in=3600)
@@ -69,12 +81,12 @@ class Google:
         m = re.search(r"/files/([\w-]+)", u.path)
         a = parse_qs(u.query)
         if method == "GET" and not m:
-            assert a["spaces"] == ["appDataFolder"]
-            return 200, dict(files=[dict(id=i, name=f["name"], size=str(len(f["body"].encode())), md5Checksum=hashlib.md5(f["body"].encode()).hexdigest(), createdTime=f["t"]) for i, f in self.files.items()])
+            assert a["q"] == ["trashed=false"]
+            return 200, dict(files=[self.about(i) for i, f in self.files.items() if i not in self.late and not self.about(i)["trashed"]])
         if m and m.group(1) not in self.files:
             return 404, dict(error=dict(code=404, errors=[dict(reason="notFound")]))
         if method == "GET":
-            return 200, self.files[m.group(1)]["body"]
+            return 200, self.files[m.group(1)]["body"] if a.get("alt") == ["media"] else self.about(m.group(1))
         if method == "DELETE":
             del self.files[m.group(1)]
             return 204, ""
@@ -83,14 +95,20 @@ class Google:
         if method == "PATCH":
             i, b = m.group(1), q["body"]
             self.files[i]["body"] = b
+        elif "uploadType" not in a:
+            d = json.loads(q["body"])
+            assert method == "POST" and d["mimeType"].endswith(".folder")
+            self.n += 1
+            self.files["fold%05d" % self.n] = dict(name=d["name"], body="", t="%012d" % self.n, folder=True)
+            return 200, dict(id="fold%05d" % self.n)
         else:
             assert method == "POST" and a["uploadType"] == ["multipart"]
             parts = q["body"].split("--" + q["headers"]["Content-Type"].split("boundary=")[1])
             head, b = (p.split("\r\n\r\n", 1)[1][:-2] for p in parts[1:3])
             head = json.loads(head)
-            assert head["parents"] == ["appDataFolder"]
+            assert self.files[head["parents"][0]]["folder"]
             self.n += 1
             i = "file%05d" % self.n
-            self.files[i] = dict(name=head["name"], body=b, t="%012d" % self.n)
+            self.files[i] = dict(name=head["name"], body=b, t="%012d" % self.n, parent=head["parents"][0])
         json.loads(b)
         return 200, dict(id=i, md5Checksum=hashlib.md5(b.encode()).hexdigest())

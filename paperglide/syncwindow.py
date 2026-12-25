@@ -90,7 +90,7 @@ class SyncWindow(QDialog):
     def _setup(self):
         v = self._page("setup")
         v.addWidget(QLabel("Sync my devices", objectName="title"))
-        v.addWidget(self._soft("Your words, reading places and voice choices become the same on all your computers and phones. They go through a hidden folder in your own Google Drive. Your PDFs are never uploaded."))
+        v.addWidget(self._soft("Your words, reading places and voice choices become the same on all your computers and phones. They go through a folder in your own Google Drive. Your PDFs are never uploaded."))
         v.addWidget(self._step(1, "Is another device connected already?", "Open Sync there, copy its setup code, and paste it here.", _button("Paste the setup code\u2026", self._paste)))
         v.addWidget(self._step(2, "Is this the first one?", "Make a free Google project once. It takes about ten minutes, and the guide shows every click. At the end you download a small file from Google.",
                                _button("Show me how", self._how), _button("Choose Google\u2019s file\u2026", self._file, True)))
@@ -128,7 +128,7 @@ class SyncWindow(QDialog):
     def _ready(self):
         v = self._page("ready")
         v.addWidget(QLabel("Connect Google Drive", objectName="title"))
-        v.addWidget(self._soft("Google opens in your browser and asks for a short code. PaperGlide may use only its own hidden folder; it cannot see your other files."))
+        v.addWidget(self._soft("Google opens in your browser and asks for a short code. PaperGlide may use only the files it makes itself, in the folder \u201cPaperGlide Sync\u201d. It cannot see your other files."))
         self.st = QLabel(objectName="head", wordWrap=True)
         v.addWidget(self.st)
         v.addLayout(self._row(_button("Use another setup\u2026", self._again), None, _button("Connect Google Drive", self.y.sign_in, True)))
@@ -160,7 +160,7 @@ class SyncWindow(QDialog):
         self.big.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.big.setStyleSheet("font-size: 32px; font-weight: 700; letter-spacing: 3px; padding: 18px;")
         v.addWidget(self.big)
-        v.addWidget(self._soft("Sign in with the same Google account on all your devices, and allow the hidden folder. This window goes on by itself."))
+        v.addWidget(self._soft("Sign in with the same Google account on all your devices, and allow the access. This window goes on by itself."))
         self.go = _button("Copy the code and open Google", self._open, True)
         self.go.setEnabled(False)
         v.addLayout(self._row(_button("Cancel", self.y.cancel), None, self.go))
@@ -228,6 +228,6 @@ class SyncWindow(QDialog):
             self.y.leave()
 
     def _erase(self):
-        if self._sure("Delete PaperGlide\u2019s hidden folder in Google Drive?", "All devices are disconnected. The words on each device stay there. This cannot be undone.", "Delete"):
+        if self._sure("Delete the folder \u201cPaperGlide Sync\u201d in Google Drive?", "All devices are disconnected. The words on each device stay there. This cannot be undone.", "Delete"):
             self.y.erase(lambda err: self.toast.say("Deleted from Google Drive." if err is None else str(err), 5000))
 

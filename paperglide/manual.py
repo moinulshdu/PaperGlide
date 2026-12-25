@@ -218,7 +218,7 @@ Tools › Make PaperGlide the Default PDF Reader explains the one step your syst
     ("Sync Your Devices", """
 # Sync Your Devices
 
-Your words, word libraries, reading places and voice choices travel through a hidden folder in your own Google Drive. It is free. You do not need the Google Drive app, and you share nothing with anybody.
+Your words, word libraries, reading places and voice choices travel through the folder **PaperGlide Sync** in your own Google Drive. It is free. You do not need the Google Drive app, and you share nothing with anybody.
 
 ## What you do once (about ten minutes)
 
@@ -227,11 +227,12 @@ Google wants to know which app asks for the folder. So you make a small Google p
 1. Open console.cloud.google.com/projectcreate, sign in, type **PaperGlide** as the project name and click **Create**. Wait a moment and check that PaperGlide is chosen at the top of the page.
 2. Open console.cloud.google.com/apis/library/drive.googleapis.com and click **Enable**.
 3. Open console.cloud.google.com/auth/overview and click **Get started**. App name: PaperGlide. Support email: yours. Audience: **External**. Contact: your email. Agree, and click **Create**.
-4. Open console.cloud.google.com/auth/audience and click **Publish app**, then **Confirm**. It must say **In production**. Otherwise Google ends the connection every 7 days.
-5. Open console.cloud.google.com/auth/clients and click **Create client**. Application type: **TVs and Limited Input devices**. This is the type that works the same way on computers and phones. Click **Create**.
-6. Click **Download JSON** in the window that appears. Google shows it only this once. Keep the file private.
+4. Open console.cloud.google.com/auth/branding. Google wants a home page and a privacy page of your own before you can publish; a free GitHub Pages site is enough. First add the site under **Authorized domains**, then fill in **Application home page** and **Privacy policy link**. Leave the logo empty. Click **Save**.
+5. Open console.cloud.google.com/auth/audience and click **Publish app**, then **Confirm**. It must say **In production**. Otherwise Google ends the connection every 7 days.
+6. Open console.cloud.google.com/auth/clients and click **Create client**. Application type: **TVs and Limited Input devices**. This is the type that works the same way on computers and phones. Click **Create**.
+7. Click **Download JSON** in the window that appears. Google shows it only this once. Keep the file private.
 
-Google sometimes changes the words on its buttons. The five places stay the same.
+Google sometimes changes the words on its buttons. The places stay the same.
 
 ## Connect the first computer
 
@@ -254,19 +255,19 @@ You do this once for each device.
 - Never your PDFs, titles, sentences, highlights or passwords.
 - Everything together stays under a few megabytes. At most 1,000 papers are remembered.
 
-PaperGlide can see only this folder, not your other files in Google Drive. The folder is hidden, so you do not see it in Google Drive either.
+PaperGlide can see only the files that it made itself, not your other files in Google Drive. You can see the folder **PaperGlide Sync** in Google Drive; please leave its files as they are. If you delete the folder by accident, PaperGlide makes it again.
 
 ## Stop
 
 - **Disconnect this computer** stops sync here. Your words stay.
-- **Delete from Google Drive** removes the hidden folder and disconnects all devices. The words on each device stay.
+- **Delete from Google Drive** removes the folder and disconnects all devices. The words on each device stay.
 
 ## If something does not work
 
-- **"Google does not know this client file":** the type in step 5 was another one. Make a new client.
+- **"Google does not know this client file":** the type in step 6 was another one. Make a new client.
 - **"The Google Drive API is not switched on":** do step 2 again, and wait a few minutes.
-- **It asks to connect again every week:** step 4 is missing.
-- **"Access blocked":** you used a university or work account, or step 4 is missing.
+- **It asks to connect again every week:** step 5 is missing.
+- **"Access blocked":** you used a university or work account, or step 5 is missing.
 - **"Google hasn't verified this app":** it is your own project, so this is safe. Click **Advanced**, then go on.
 """),
     ("Keyboard Shortcuts", """

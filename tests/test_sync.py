@@ -209,7 +209,7 @@ def test_offline_and_trouble(two):
     a.save()
     a.restart()
     a.connect(), b.connect()
-    assert b.say == a.say and len(g.files) == 2
+    assert b.say == a.say and len(g.devices) == 2
 
 
 def test_every_step_can_break(two):
@@ -261,11 +261,11 @@ def test_lost_and_damaged(two):
     assert a.say == {}
     a.say["k"] = "v"
     a.sync(), b.sync()
-    g.files.clear()                                              # the hidden folder was deleted in Google Drive
+    g.files.clear()                                              # the folder was deleted in Google Drive
     a.sync(), b.sync(), a.sync()
     c = Device(g, "New").connect()
-    assert c.say == {"k": "v"} and c.terms("mine") and len(g.files) == 3
-    i = next(i for i, f in g.files.items() if f["name"][7:19] == b.s.dev)
+    assert c.say == {"k": "v"} and c.terms("mine") and len(g.devices) == 3
+    i = next(i for i, f in g.devices.items() if f["name"][7:19] == b.s.dev)
     for bad in ("", "[1]", '{"v":1,"map":[]}', '{"v":9,"map":{}}', json.dumps(dict(v=1, name="x" * 99, map={"w\tk": [2 ** 60, "z", "bad"], "w\tq": [5, "z", 7], "p\tz": [9 ** 15, "z", {"n": -1}], "o\tvoice": [9 ** 15, "z", "../../x"], "t\tmine\toleate": [9 ** 15, "z", ["", "", "word", True]]}))):
         g.files[i]["body"] = bad
         c.sync()
@@ -273,7 +273,29 @@ def test_lost_and_damaged(two):
     b.sync(), c.sync()
     g.files["zzzzz9"] = dict(g.files[i], t="999999999999")        # the answer to the first upload was lost, so there are two
     b.sync()
-    assert "zzzzz9" not in g.files and len(g.files) == 3
+    assert "zzzzz9" not in g.files and len(g.devices) == 3
+
+
+def test_the_folder_in_google_drive(two):
+    g, a, b = two
+    folders = lambda: [i for i, f in g.files.items() if f.get("folder") and not f.get("trash")]
+    assert len(folders()) == 1 and g.files[folders()[0]]["name"] == "PaperGlide Sync" and len(g.devices) == 2
+    g.files["other1"] = dict(name="notes.txt", body="x", t="0")   # nothing else is touched
+    a.say["k"] = "v"
+    a.sync()
+    g.late = set(g.files)                                        # Google's list is late: no second file, no second folder
+    a.say["l"] = "w"
+    a.sync(), a.sync()
+    g.late = set()
+    b.sync()
+    assert b.say == {"k": "v", "l": "w"} and len(g.devices) == 3 and len(folders()) == 1
+    g.files[folders()[0]]["trash"] = True                        # the user moved the folder to the bin
+    a.sync(), b.sync(), a.sync()
+    assert len(folders()) == 1 and len(g.devices) == 3 and a.say == b.say == {"k": "v", "l": "w"}
+    c = Device(g, "New").connect()
+    assert c.say == a.say
+    a.drive(a.s.erase())
+    assert set(g.devices) == {"other1"} and not folders() and "other1" in g.files
 
 
 def test_any_order_gives_the_same(two):
@@ -374,7 +396,7 @@ def test_leaving(two):
     b.sync()
     assert b.say == {"k": "v", "l": "w"}
     a.drive(a.s.erase())
-    assert not g.files and not a.s.on and a.say
+    assert not g.devices and not a.s.on and a.say
     with pytest.raises(S.SignIn):
         a.sync()
 
