@@ -119,7 +119,8 @@ Tools › Recognize Text makes scanned pages searchable. It runs on your compute
 - Choose a voice by its name: 20 American and 8 British ones. Heart is the standard one. Set the speed next to it.
 - **Equations:** short ones are read in full. Of long ones you hear what they give ("Equation 4 gives theta, the total fractional occupancy"), and an equation that cannot be read safely is announced. No equation is skipped in silence.
 - **Figures:** the caption is read once, after the paragraph that mentions the figure first, panel by panel. The figure appears in the corner meanwhile. The picture itself is not described.
-- The settings icon chooses what is read: citations, abbreviations, formulas, equations, figures and tables, and the reference list.
+- The settings icon chooses what is read: citations, abbreviations, formulas, equations, figures and tables, and the authors, notes and references.
+- Author names, addresses, footnotes and acknowledgments are left out. Turn on **Read Authors, Notes and References** in the settings to hear them.
 - **Quick Listen** in the Tools menu reads only the abstract, the figure captions and the conclusions.
 - **Listening List** in the Tools menu reads several papers one after the other.
 - **Abbreviations and Your Own Words** lists what was found in the paper. Correct it, or add your own. Or select a word and choose **Say it like this**. Your words are kept for every paper.

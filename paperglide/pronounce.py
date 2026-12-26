@@ -263,7 +263,7 @@ class Speller:
             p = self._get(lw)
             return p or WEAK[lw]
         if lw == "lead":
-            return "lˈɛd" if nxt.lower() in ("sulfide", "selenide", "telluride", "bromide", "iodide", "chloride", "halide", "halides", "oxide", "sulfate", "acetate", "oleate", "atoms", "ions", "two") or prev in ("cesium", "bismuth", "methylammonium") else self._get("lead", "VERB") if prev in _VERB_BEFORE else "lˈid" if not self.british else "lˈiːd"
+            return "lˈɛd" if nxt.lower() in ("sulfide", "selenide", "telluride", "bromide", "iodide", "chloride", "halide", "halides", "oxide", "sulfate", "acetate", "oleate", "atoms", "ions", "two", "chalcogenide", "chalcogenides", "containing", "based", "free", "rich", "halogenide", "precursor", "precursors", "salt", "salts") or prev in ("cesium", "bismuth", "methylammonium", "toxic", "metallic", "elemental", "surface", "excess") or prev == "of" and nxt.lower() not in ("author", "authors", "compound", "compounds", "candidate", "candidates", "optimization", "time") else self._get("lead", "VERB") if prev in _VERB_BEFORE else "lˈid" if not self.british else "lˈiːd"
         if lw == "use" and prev and prev not in _VERB_BEFORE:
             return self._get("use", "NOUN")
         tag = "VERB" if prev in _VERB_BEFORE else "NOUN" if prev in _NOUN_BEFORE else None

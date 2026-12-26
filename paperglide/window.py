@@ -2653,7 +2653,7 @@ class Window(QMainWindow):
             r = getattr(self, "reader", None)
             if r is not None:
                 r.rescript()
-        for k, n in (("citations", "Skip Citations"), ("abbreviations", "Say Abbreviations in Full"), ("formulas", "Say Formulas as Names"), ("references", "Read the Reference List")):
+        for k, n in (("citations", "Skip Citations"), ("abbreviations", "Say Abbreviations in Full"), ("formulas", "Say Formulas as Names"), ("references", "Read Authors, Notes and References")):
             a = m.addAction(n)
             a.setCheckable(True)
             a.setChecked(bool(o[k]))

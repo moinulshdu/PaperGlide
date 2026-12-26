@@ -16,6 +16,7 @@ import html
 import itertools
 import os
 import threading
+import unicodedata
 import traceback
 
 import numpy as np
@@ -112,7 +113,19 @@ _M, _NAME, _FLAGS = R.FS_MATRIX(), C.create_string_buffer(200), C.c_int()
 SYMBOLS = {
     "AdvPi1": {"D": "\u0394", "4": ">", "m": "\u00b5"}, "AdvPi2": {"y": "\u03b8", "b": "\u03b2", "k": "\u03ba"},
     "AdvP4C4E74": {"\u00bd": "[", "\x03": "]", "\u00bc": "=", "\u00fe": "+", "\x02": "\u2212", "\u00f0": "(", "\u00de": ")", "\x04": "\u2248"}, "AdvP4C4E46": {"\x02": "(", "\x03": ")", "\x04": "[", "\x05": "]", "X": "\u2211", "P": "\u2211"},
-    "AdvEls-ent4": {"o": "<"}, "AdvEls-ent5": {"c": "\u226b", "Z": "\u2265"}, "AdvEls-ent7": {"E": "\u2248", "B": "\u223c"}}
+    "AdvEls-ent4": {"o": "<"}, "AdvEls-ent5": {"c": "\u226b", "Z": "\u2265"}, "AdvEls-ent7": {"E": "\u2248", "B": "\u223c"},
+    "ChemBats2": {")": "=", "(": "\u00b1"}}
+_PI = dict(zip("123456@#~!${%}", "+\u2212\u00d7\u00f7=\u00b1[]()"))
+_PI.update({"$": "{", "%": "}"})
+_PI.update(zip("abgdezhuiklmnjprstyfxcvDGULJPSYFCV", "\u03b1\u03b2\u03b3\u03b4\u03b5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc\u03bd\u03be\u03c0\u03c1\u03c3\u03c4\u03c5\u03c6\u03c7\u03c8\u03c9\u0394\u0393\u0398\u039b\u039e\u03a0\u03a3\u03a5\u03a6\u03a8\u03a9"))
+SYMBOLS["Universal-GreekwithMathPi"] = SYMBOLS["MathematicalPi-One"] = _PI          # Academic Press, AIP and others, up to about 2002
+SYMBOLS["Universal-GreekwithMathPi"] = dict(_PI, **{";": "\u223c", "\u00ab": "\u03b5", "\u00de": "\u2260", "\\": "\u0127", "(": "\u2211"})
+SYMBOLS["MathematicalPi-One"] = dict(_PI, **{".": ">", ",": "<"})
+SYMBOLS["MathematicalPi-Three"] = {"u": "|", "U": "|", "J": "}", "E": "\u222b", "S": "(", "D": ")"}
+SYMBOLS["Universal-NewswithCommPi"] = {"8": "\u2032"}
+SYMBOLS["AdvP4C4E51"] = {":": ".", ";": ","}
+_ADV = {"\u00bc": "=", "\u00fe": "+", "\u00f0": "(", "\u00de": ")"}         # the mathematics fonts of Springer and Elsevier
+SYMBOLS["AdvMacMthSyN"] = dict(_ADV, **{"\x02": "\u2212"})
 _MAYBE = {c for t in SYMBOLS.values() for c in t}
 
 
@@ -127,7 +140,8 @@ def _scale(tp, k):
 def _symbols(tp, chars):
     for k, c in enumerate(chars):
         if c in _MAYBE and R.FPDFText_GetFontInfo(tp, k, _NAME, 200, C.byref(_FLAGS)):
-            t = SYMBOLS.get(_NAME.value.decode("latin-1").split("+")[-1])
+            f = _NAME.value.decode("latin-1").split("+")
+            t = SYMBOLS.get(f[-1]) or SYMBOLS.get(f[0]) or (_ADV if f[0].startswith("Adv") or f[-1].startswith("Adv") else None)
             if t and c in t:
                 chars[k] = t[c]
 
@@ -429,8 +443,14 @@ class Engine(QObject):
             L, RR, B, T, RF = C.byref(l), C.byref(r), C.byref(b), C.byref(t), C.byref(rf)
             uni, cbox, lbox = R.FPDFText_GetUnicode, R.FPDFText_GetCharBox, R.FPDFText_GetLooseCharBox
             fsz, fwt = R.FPDFText_GetFontSize, R.FPDFText_GetFontWeight
+            high = 0
             for k in range(n):
                 u = uni(tp, k)
+                if 0xDC00 <= u < 0xE000 and high:                 # letters of formulas are stored in two halves
+                    chars[k - 1] = (unicodedata.normalize("NFKC", chr(0x10000 + (high - 0xD800) * 1024 + u - 0xDC00)) + "\ufffd")[:1]
+                    chars[k], high = "\u200b", 0
+                    continue
+                high = u if 0xD800 <= u < 0xDC00 else 0
                 chars[k] = chr(u) if 0 < u < 0xD800 or 0xDFFF < u < 0x110000 else ("" if u == 0 else "\ufffd")
                 if len(chars[k]) != 1:
                     chars[k] = "\ufffd"
@@ -443,6 +463,11 @@ class Engine(QObject):
                 size[k] = fsz(tp, k) * _scale(tp, k)
                 bold[k] = fwt(tp, k) >= 600
             _symbols(tp, chars)
+            for k in range(1, n - 1):                      # joined letters and the ohm, which some fonts leave without a name
+                if "\x1b" <= chars[k] <= "\x1f" and (chars[k - 1].islower() or chars[k + 1].islower()):
+                    chars[k] = "\ufb00\ufb01\ufb02\ufb03\ufb04"[ord(chars[k]) - 27]
+                elif chars[k] == "\x7f" and chars[k - 1] in "kMG \u00b5\u03bc0123456789":
+                    chars[k] = "\u03a9"
         finally:
             if tp:
                 R.FPDFText_ClosePage(tp)

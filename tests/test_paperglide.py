@@ -698,3 +698,112 @@ def test_going_back(win, tmp_path, monkeypatch):
     json.dump(old, open(s.path, "w", encoding="utf-8"))
     t = settings.Settings()
     assert t["libraries"] == [["Mine.pgwords", True]] and t["listened"] and t["voice"] == "af_bella" and t["read"]["equations"] == "smart" and t["read"]["captions"] == "full"
+
+
+def test_no_paragraph_is_lost_beside_a_figure(win, tmp_path):
+    """A rule across the page made the figure of one column look as wide as the page, and the lines beside it were skipped."""
+    import pikepdf
+    from paperglide import science
+    from paperglide.analysis import index_page
+    f = str(tmp_path / "beside.pdf")
+    left = ["effective mass known for the bulk crystal. Only electron", "levels are resolved in the spectra. The spread of sizes was", "too large to resolve the structure of the hole levels here.",
+            "It took nine more years for the structure to be revealed,", "which occurred when it was possible to narrow the sizes.", "The valence band consists of six subbands which change",
+            "both the level structure and the optical selection rules.", "The complete description also takes other terms into account."] * 3
+    with pikepdf.new() as pdf:
+        pg = pdf.add_blank_page(page_size=(612, 792))
+        pg.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica))))
+        c = "0 0 1 rg 60 735 492 1.2 re f 0 g BT /F1 8 Tf 60 740 Td (Journal of Tests) Tj ET 0.6 g 330 560 200 150 re f 0 g "
+        for j, t in enumerate(left):
+            c += "BT /F1 9 Tf 60 %d Td (%s) Tj ET " % (715 - 12 * j, t)
+        for j, t in enumerate(["Figure 6. Effects of the difference in constant and", "surrounding media on the potential of the charge."]):
+            c += "BT /F1 8 Tf 316 %d Td (%s) Tj ET " % (540 - 10 * j, t)
+        for j, t in enumerate(left[:12]):
+            c += "BT /F1 9 Tf 316 %d Td (%s) Tj ET " % (500 - 12 * j, t)
+        pg.Contents = pdf.make_stream(c.encode("latin-1"))
+        pdf.save(f)
+    win.eng.register(995, f)
+    pt, ix = win.eng.call(lambda e, j: (e.text(995, 0), index_page(e, 995, 0, 1)))
+    win.eng.call(lambda e, j: e.drop(995))
+    assert len(ix.caps) == 1 and ix.caps[0][3][0] > 300, ix.caps
+    t = " ".join(i["say"] for i in science.page_items(science.Reader(), pt, ix))
+    assert t.count("the spread of sizes was too large".capitalize()) == 5 and "Effects of the difference" in t, t
+
+
+def test_small_words_of_the_field():
+    from paperglide import science
+    r = science.Reader({"NC": "nanocrystal"})
+    say = lambda t: science.polish("".join(x[0] for x in r.say(t)))
+    U, D, u, d = science.SUP0, science.SUP1, science.SUB0, science.SUB1
+    for a, b in (("the electron\u2212hole pair", "the electron-hole pair"), ("II\u2212VI and III\u2013V semiconductors", "two-six and three-five semiconductors"), ("the I\u2212V curve", "I minus V"),
+                 ("the 1S and 1P levels", "the one S and one P levels"), ("theory in 1974." + U + "53" + D + " In", "nineteen seventy-four. In"), ("In the case a \u226b a" + u + "B" + d, "In the case A is much greater than A sub B"),
+                 ("linear in 1/a" + U + "2" + D + " scale", "linear in one over A squared scale"), ("as predicted by eq 3.", "Equation three"), ("both particles\ue0d5electron and hole", "both particles, electron and hole"),
+                 ("grown at 300 C using", "three hundred degrees Celsius using"), ("Figure 1A also shows", "Figure one A also shows"), ("porous Si films", "porous silicon films"), ("by Li and Reiss", "by Li and Reiss"),
+                 ("Cd(OH)" + u + "2" + d + " shell", "cadmium hydroxide shell"), ("a crystal of a kind", "a crystal of a kind"), ("5 \u2212 3", "five minus three")):
+        assert b in say(a), (a, say(a))
+
+
+def test_a_made_up_article_is_read_in_order(win, tmp_path):
+    """Names, addresses, a wide figure, running notes, small titles and the reference list: only the text is read, all of it, once."""
+    import re
+    import pikepdf
+    from paperglide import science
+    from paperglide.analysis import index_page
+    f = str(tmp_path / "article.pdf")
+    para = ["Small crystals glow in a colour that depends on their", "size, and chemists use this to follow their growth.", "The surface is covered by molecules that keep the grains", "apart, and those molecules can be replaced by others.",
+            "We measured the heat of this replacement in toluene", "and compared it with a model that has two kinds of sites."]
+    n = [0]
+
+    def words(x, y, lines, size=9, font="F1", tag=None):
+        out = ""
+        for j, t in enumerate(lines):
+            if tag and j == 0:
+                n[0] += 1
+                t = "Mark%s " % "ABCDEFGHIJKLMNOP"[n[0] - 1] + t[0].lower() + t[1:]
+            out += "BT /%s %s Tf %d %d Td (%s) Tj ET " % (font, size, x, y - 1.33 * size * j, t.replace("(", "\\(").replace(")", "\\)"))
+        return out
+    with pikepdf.new() as pdf:
+        fonts = pikepdf.Dictionary(**{k: pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name("/" + v))) for k, v in (("F1", "Helvetica"), ("F2", "Helvetica-Bold"))})
+        for k in range(3):
+            pg = pdf.add_blank_page(page_size=(612, 792))
+            pg.Resources = pikepdf.Dictionary(Font=fonts)
+            c = words(60, 760, ["Journal of Invented Tests 12, %d (2020)" % (k + 1)], 7)
+            if k == 0:
+                c += words(60, 720, ["Heat of Replacement on Small Crystals"], 17, "F2") + words(60, 695, ["Anna B. Smith, Carl D. Jones, and Eva F. Brown"], 10) + words(60, 680, ["Department of Chemistry, University of Nowhere, Germany"], 8)
+                c += words(60, 650, para, tag=1) + words(60, 575, para, tag=1) + words(316, 650, para, tag=1)
+            elif k == 1:
+                c += "0.7 g 80 560 450 160 re f 0 g " + words(60, 545, ["Figure 1. A wide drawing that goes over both columns of the page."], 8)
+                c += words(60, 520, para, tag=1) + words(60, 440, ["Model with two sites"]) + words(60, 425, para, tag=1) + words(316, 520, para, tag=1)
+            else:
+                c += words(60, 720, para, tag=1) + words(60, 640, ["REFERENCES"], 11, "F2") + words(60, 620, ["1. A. B. Smith and C. D. Jones, J. Invent. Chem. 12, 345 (2010).", "2. E. F. Brown, G. Green, and H. White, Rev. Test. 7, 89 (2011)."], 8)
+                c += words(316, 720, ["3. K. L. Grey, M. N. Black, and O. P. Blue, Lett. Test. 3, 21 (1999).", "4. Q. R. Red, S. T. Pink, and U. V. Lilac, Test. Acta 9, 77 (2001)."], 8)
+            pg.Contents = pdf.make_stream(c.encode("latin-1"))
+        pdf.save(f)
+    win.eng.register(996, f)
+    got = [win.eng.call(lambda e, j, k=k: (e.text(996, k), index_page(e, 996, k, 3))) for k in range(3)]
+    win.eng.call(lambda e, j: e.drop(996))
+    fur = science.furniture_of([g[0] for g in got])
+    items, refs = [], False
+    for k, (pt, ix) in enumerate(got):
+        refs = k > 0 and science.ends_in_references(got[k - 1][1], refs)
+        items += science.page_items(science.Reader(furniture=fur), pt, ix, in_references=refs)
+    t = " ".join(i["say"] for i in items)
+    marks = re.findall(r"Mark ?([A-P])", t)
+    assert marks == list("ABCDEFG"), t
+    assert t.count("two kinds of sites") == 7 and t.count("A wide drawing") == 1, t
+    for no in ("Smith", "Nowhere", "Invented", "Lilac", "Grey", "Rev."):
+        assert no not in t, (no, t)
+    assert any(i["say"] == "Model with two sites." for i in items), t
+
+
+def test_chemistry_is_said_as_chemists_say_it():
+    from paperglide import science
+    say = lambda t, **k: science.polish("".join(x[0] for x in science.Reader(k or {"NC": "nanocrystal", "UDT": "undec-10-ene-1-thiol"}).say(t)))
+    U, D, u, d = science.SUP0, science.SUP1, science.SUB0, science.SUB1
+    for a, b in (("the (100) and (111) facets", "one zero zero and one one one facets"), ("polar {111} planes", "one one one planes"), ("as shown (1, 2). Then", "as shown. Then"),
+                 (U + "1" + D + "H NMR and {" + U + "1" + D + "H}" + U + "31" + D + "P NMR", "proton N M R and proton-decoupled phosphorus thirty-one"), ("Hafnium(IV) oxide", "Hafnium four oxide"), ("the 5s orbital", "five S orbital"),
+                 ("8 Pb atoms nm" + U + "\u22122" + D, "per square nanometer"), ("1.3 OA/nm" + U + "2" + D, "per square nanometer"), ("(x)" + U + "1/2" + D, "to the one half"), ("Figures S1\u2212S3", "S one to S three"),
+                 ("under a N" + u + "2" + d + " atmosphere", "a nitrogen atmosphere"), ("Cd" + u + "68" + d + "Se" + u + "55" + d + "Cl" + u + "26" + d + " dots", "cadmium sixty-eight, selenium fifty-five"), ("Cd:Se ratio", "cadmium to selenium"),
+                 ("spun at 8586 g in the centrifuge", "eighty-six G"), ("a mass of 1200 g", "hundred grams"), ("5 \u03bcl each", "five microliters each"), ("dI/dV spectra", "D I by D V"), ("20 pA", "twenty picoamperes"),
+                 ("bulk crystals.17 The", "bulk crystals. The"), ("(t, 6H)", "triplet, six H"), ("the UDT ligand", "undec-ten-ene-one-thiol"), ("where a is the radius", "a is the radius"), ("35-A diameter crystallites", "thirty-five angstrom diameter"),
+                 ("indium chloride (InCl" + u + "3" + d + ") reduces", "indium chloride reduces"), ("1S" + u + "3/2" + d + "-1S", "three halves, one S"), ("F200X operated", "F two hundred X"), ("the NC samples of 2 h and", "two hours and")):
+        assert b.lower() in say(a).lower(), (a, say(a))

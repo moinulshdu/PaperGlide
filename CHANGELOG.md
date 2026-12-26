@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.5.0 (December 2026)
+
+Read Aloud was checked on 22 chemistry and physics papers (258 pages): modern journals, supporting information and old scans.
+
+**What is read, and in which order**
+
+- Text beside, above and below wide figures and tables, text in a larger size than the rest of the page, and single lines between figures are no longer skipped. A caption no longer takes in the paragraph below it.
+- Author names, addresses, footnotes, acknowledgments, notes and the reference list are left out, so sentences are not interrupted. To hear them, turn on **Read Authors, Notes and References** in the settings of Read Aloud.
+- Boxes such as "Box 1" are read after the text around them.
+- Small titles inside the text, and headings such as "II. EXPERIMENT", get their pause.
+- An equation that is stored as a picture is announced.
+
+**How it is said**
+
+- Signs of older journals (Physical Review, Academic Press, Springer, Elsevier, Nature Communications) that came out as wrong letters: =, -, about, brackets, Greek letters.
+- Crystal faces: (100) is "one zero zero" and {111} is "one one one".
+- NMR: 1H is "proton", {1H}31P is "proton-decoupled phosphorus thirty-one", (t, 6H) is "triplet, six H".
+- Orbitals (4p, 5s), oxidation states such as Pb(II), powers such as 1/2, "per square nanometer", centrifuge speeds in G, microliters, picoamperes, dI/dV, Cd:Se, Figures S1-S3 and many more.
+- Abbreviations that a paper defines in the plural are also said in full in the singular, and a name is not said twice when its formula follows.
+- Scanned papers: words without spaces between them are separated, A is read as angstrom for sizes, and citation numbers behind a word are left out.
+
+## 1.4.3 (December 2026)
+
+**Read Aloud**
+
+- Fixed: when a figure stood in one column, the paragraph beside it in the other column could be skipped. A line across the top of the page made the figure look as wide as the page. The pictures in Figures and Equations are cut correctly in such papers too.
+- Headings in capitals, as in ACS Nano, are recognized: they get their pause, and they appear in Contents for papers that have none.
+- Better readings: "electron-hole" and "core-shell" also where the journal prints a minus sign, II-VI as "two-six", 1S as "one S", 1/a2 as "one over a squared", the letter a as a quantity, "eq 3", E(l, n), and the names of single elements such as Si, Cd and Pb.
+- Citation numbers right behind a year or a figure number are left out.
+
+(1.4.2 was a version for the iPhone only.)
+
 ## 1.4.1 (December 2026)
 
 - **Sync connects again.** Google now refuses the hidden folder that 1.4.0 asked for ("Google did not allow the hidden folder"). PaperGlide uses a normal folder, **PaperGlide Sync**, in your Google Drive instead. It still sees only the files that it made itself.

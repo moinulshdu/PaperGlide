@@ -317,8 +317,12 @@ def plain(t):
     while k < len(w):
         q = w[k]
         if q == "open" and w[k + 1:k + 2] == ["bracket"]:
+            j = next((x for x in range(k + 2, len(w)) if w[x] in ("open", "close")), len(w))
+            inner = w[k + 2:j]
+            names = [x for x in inner if x != ","]
+            of = operand() and w[j:j + 1] == ["close"] and len(names) > 1 and inner.count(",") == len(names) - 1 and all(len(x) == 1 or x in W.GREEK.values() for x in names)
             if operand():
-                out += [",", "times"]
+                out += ["of"] if of else [",", "times"]             # E(l, n) is a function
             k += 2
             while w[k:k + 1] == [","]:
                 k += 1

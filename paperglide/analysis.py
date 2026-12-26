@@ -5,7 +5,7 @@ import re
 
 import numpy as np
 
-from .textlayout import LIGATURES, body_size, lines_of
+from .textlayout import LIGATURES, body_size, lines_of, scanned
 
 CAPTION = re.compile(r"^\s*(Supplementary\s+|Extended Data\s+)?(Figure|Fig\.?|FIG\.?|FIGURE|Scheme|SCHEME|Chart|Table|TABLE|TAB\.?)\s*"
                      r"(S?\d+|[IVX]+)\s*([.:|\u2013\u2014-]|\s+[A-Z(]|$)")
@@ -15,17 +15,23 @@ MENTION = re.compile(r"(?P<fig>\b(?:Figures?|Figs?\.?|FIGS?\.?|Schemes?|Charts?)
                      r"|(?P<eq>\b(?:Equations?|Eqs?\.?|Eqns?\.?)\s*\(?\s*(?P<en>S?\d{1,3}(?:\.\d+)?[a-z]?)\)?)"
                      r"|(?P<ref>\[(?P<rn>\d{1,3})(?:\s*[,\u2013-]\s*\d{1,3})*\])", re.S)
 NUMBERED = re.compile(r"^(\d{1,2}(?:\.\d{1,2}){0,3}|[IVX]{1,5}|[A-H])[.)]?\s+[A-Z\u0391-\u03a9]")
+BOX = re.compile(r"^\s*(?:Box|BOX)\s+\d+\b")
 KNOWN = re.compile(r"^(abstract|introduction|background|theory|methods?|materials and methods|experimental( section| details)?|"
                    r"results( and discussion)?|discussion|conclusions?|summary|acknowledge?ments?|references|bibliography|"
                    r"supporting information|appendix.*)\s*$", re.I)
 DOI = re.compile(r"\b10\.\d{4,9}/[^\s\"<>{}|\\^\[\]`]+", re.I)
 
 
-def starts_caption(t, before, x0, y0, size):
+LOOSE = re.compile(r"^\s*(Supplementary\s+)?(Figure|Fig\.?|FIG\.?|FIGURE|Scheme|Chart|Table|TABLE)\s+(S?\d+)(\s+)(?=\S+\s+\S)")          # "Figure 4 n:m ratio for", in letters of another size
+
+
+def starts_caption(t, before, x0, y0, size, body=None):
     """"Fig. 4. Among several ..." can also be a line inside a paragraph. before: (x0, y1, size, text) of the line above."""
-    m = CAPTION.match(t)
+    m = CAPTION.match(t) or (LOOSE.match(t) if body and size < body - .4 else None)
     if m and before is not None:
         bx, by, bs, bt = before
+        if body and abs(size - body) < .3 and abs(bs - size) < .3 and abs(bx - x0) < 22 and -.3 * size < y0 - by < .8 * size and not (m.lastindex > 3 and m.group(4).strip()[:1] in tuple(".:|\u2013\u2014-")):
+            return None                                  # "Figure 2 (bottom panel) demonstrates" begins a sentence
         if abs(bx - x0) < 12 and abs(bs - size) < .4 and -.3 * size < y0 - by < .7 * size and not re.search(r"[.!?:]\W*\d*\s*$", bt):
             return None
     return m
@@ -33,15 +39,15 @@ def starts_caption(t, before, x0, y0, size):
 
 class PageIndex:
     """What was found on one page (light enough to keep for every page)."""
-    __slots__ = ("page", "heads", "caps", "eqs", "refs", "doi", "body", "first")
+    __slots__ = ("page", "heads", "caps", "eqs", "refs", "doi", "body", "first", "boxes")
 
     def __init__(self, page):
         self.page, self.heads, self.caps, self.eqs, self.refs = page, [], [], [], []
-        self.doi, self.body, self.first = None, 10.0, ""
+        self.doi, self.body, self.first, self.boxes = None, 10.0, "", []
 
 
 def _t(pt, ln):
-    return "".join(LIGATURES.get(c, c) for c in pt.chars[ln.a:ln.b]).strip()
+    return "".join(LIGATURES.get(c, c) for c in pt.chars[ln.a:ln.b]).strip().lstrip("\u25a0\u25a1\u25cf\u25aa\u25b6\u25bc ")
 
 
 def rows_of(pt):
@@ -80,6 +86,7 @@ def index_page(eng, docid, i, count):
             ix.first = " ".join(r[4] for r in rows if abs(r[5] - top) < .6)[:220]
     graphics = None
     in_refs = False
+    rough = scanned(pt)
     at = []
     for k, r in enumerate(rows):
         x0, y0, x1, y1, t, size, bold, ln = r
@@ -87,17 +94,26 @@ def index_page(eng, docid, i, count):
         # headings
         if short and pt.h * .04 < y0 < pt.h * .95 and re.search(r"[A-Za-z]{3}", t):
             num = NUMBERED.match(t)
-            larger, known = size > body * 1.12, KNOWN.match(re.sub(r"^[\dIVX.]+\s+", "", t))
+            larger, known = size > body * (1.25 if rough else 1.12), KNOWN.match(re.sub(r"^[\dIVX.]+\s+", "", t))
             before = rows[k - 1] if k else None
             # "2.1. Binding motifs" in letters of the ordinary size, often italic: a short line of its own
-            plain = num and "." in num.group(1) and num.group(1)[0].isdigit() and size > .93 * body and len(t) < 90 and x1 - x0 < pt.w * (.4 if before is not None and y0 - before[3] > .7 * body else .345) and not re.search(r"[.,;:]$|\d\s*%", t) and \
+            plain = num and "." in num.group(1) and num.group(1)[0].isdigit() and size > .93 * body and len(t) < 90 and x1 - x0 < pt.w * (.44 if before is not None and y0 - before[3] > .7 * body else .345) and not re.search(r"[.,;:]$|\d\s*%", t) and \
                 re.search(r"[a-z]{3}", t) and (before is None or before[3] < y0 - .25 * body or before[1] > y0 or re.search(r"[.!?\])\d]$", before[4]))
             nx = rows[k + 1] if k + 1 < len(rows) else None
             if not num and nx and abs(nx[5] - size) < .3 and -.3 * size < nx[1] - y1 < .8 * size and abs(nx[0] - x0) < 14 and len(t) > 45 and nx[4][:1].islower():
                 larger = False                               # the first line of a paragraph
             if not num and before and len(t) > 45 and abs(before[5] - size) < .3 and -.3 * size < y0 - before[3] < .8 * size and abs(before[0] - x0) < 14 and k - 1 not in at:
                 larger = False                               # its last line
-            if plain or (num and (larger or bold)) or (larger and size < body * 2.6 and i > 0 and len(t) > 3) or (known and (bold or larger or t.isupper())):
+            # "FURTHER DEVELOPMENTS" in capitals, a little larger than the text: a title of its own
+            letters = re.findall(r"[A-Za-z]", t)
+            if not in_refs and i > 0 - (y0 > .2 * pt.h) and re.match(r"(?:[IVX]{1,4}|[A-Z])\.\s+[A-Z][A-Z ,:/-]{3,}[A-Z]$", t) and x1 - x0 < .45 * pt.w and size > .85 * body:
+                known = larger = True                        # "II. EXPERIMENT" in letters of the size of the text
+                num = num or re.match(r"(\S+)\.", t)
+            capitals = len(letters) > 5 and sum(c.isupper() for c in letters) > .82 * len(letters) and (body * 1.03 < size < body * 1.6 or bold and size > .95 * body) and re.search(r"[A-Z]{4}", t) is not None and not re.search(r"\d", t) and \
+                x1 - x0 < pt.w * .62 and (len(re.findall(r"[A-Za-z]{2,}", t)) > 1 or len(letters) > 8 or k - 1 in at) and i > 0
+            if in_refs and num:
+                larger = bold = plain = False
+            if capitals or plain or (num and (larger or bold)) or (larger and size < body * 2.6 and i > 0 and len(t) > 3) or (known and (bold or larger or t.isupper())):
                 if not CAPTION.match(t) and not re.search(r"[=<>\u222b\u2211]", t):
                     level = num.group(1).count(".") if num and num.group(1)[0].isdigit() else 0
                     ix.heads.append((level, t, i, max(0.0, y0 - 6), size))
@@ -106,7 +122,13 @@ def index_page(eng, docid, i, count):
                 in_refs = True
         # captions
         q = rows[k - 1] if k else None
-        m = starts_caption(t, q and (q[0], q[3], q[5], q[4]), x0, y0, size)
+        if BOX.match(t):                                    # "Box 1 | Title" in a frame or on a tint
+            if graphics is None:
+                graphics = eng.graphics(docid, i)
+            around = [b for b in graphics if b[0] - 1 <= x0 and b[1] - 1 <= y0 and b[2] + 1 >= x1 and b[3] + 1 >= y1 and .04 * pt.w * pt.h < (b[2] - b[0]) * (b[3] - b[1]) < .93 * pt.w * pt.h]
+            if around:
+                ix.boxes.append(tuple(float(v) for v in max(around, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))[:4]))
+        m = starts_caption(t, q and (q[0], q[3], q[5], q[4]), x0, y0, size, body)
         if m:
             nxt = rows[k + 1] if k + 1 < len(rows) else None
             end = y1
@@ -154,10 +176,32 @@ def index_page(eng, docid, i, count):
     return ix
 
 
+def _sizes(rows, body, w):
+    """The size of the text on this page, and a larger one when part of the page (an experimental section) is set smaller."""
+    seen = {}
+    for r in rows:
+        if body + .5 < r[5] < 1.2 * body and r[2] - r[0] > .27 * w and len(re.findall(r"[a-z]{2,}", r[4])) > 4:
+            seen[round(r[5], 1)] = seen.get(round(r[5], 1), 0) + 1
+    return [body] + [s for s, n in seen.items() if n > 5]
+
+
+def running_rows(rows, body, w, more=2):
+    """The first characters of rows that belong to a paragraph: long rows of the ordinary size with others right above or below."""
+    sizes = _sizes(rows, body, w)
+    fits = lambda r, d: any(abs(r[5] - s) < d for s in sizes)
+    long = [r for r in rows if fits(r, .6) and r[2] - r[0] > .27 * w and len(re.findall(r"[A-Za-z]{2,}", r[4])) > 3]
+    got = [r for r in long if sum(1 for o in long if o is not r and abs(o[0] - r[0]) < 14 and abs(o[1] - r[1]) < (1.5 * more + .3) * body) >= more]
+    # the short last line of a paragraph, and one sentence that stands alone
+    last = [r for r in rows if fits(r, .6) and re.search(r"[a-z)][.:]\W*\d*\s*$", r[4]) and any(abs(o[0] - r[0]) < 3 and 0 < r[1] - o[1] < 1.55 * body for o in got)]
+    alone = [r for r in rows if more == 2 and abs(r[5] - body) < .3 and re.match(r"[A-Z][a-z]*\s.*[a-z]\.?\s*$", r[4]) and len(re.findall(r"\b(?:the|is|are|was|in|of|by|as|to)\b", r[4])) > 2 and r[2] - r[0] > .27 * w]
+    return {r[7].a for r in got + last + alone}
+
+
 def _wide(rows, body, x0, x1):
     """Rows of running text inside a column."""
     w = x1 - x0
-    return [r for r in rows if abs(r[5] - body) < .9 and r[2] - r[0] > .72 * w and len(r[4]) > w / body * 1.1]
+    sizes = _sizes(rows, body, w)
+    return [r for r in rows if any(abs(r[5] - s) < .9 for s in sizes) and r[2] - r[0] > .72 * w and len(r[4]) > w / body * 1.1]
 
 
 def _figure_rect(pt, rows, graphics, cap, kind, body):
@@ -181,9 +225,17 @@ def _figure_rect(pt, rows, graphics, cap, kind, body):
     col1 = max([r[2] for r in text_w] + [cx1])
     solid = _wide(text_w, body, col0, col1)
     solid += [r for r in text_w if r[5] > body * 1.12 and NUMBERED.match(r[4]) and not re.search(r"\d\s+\d", r[4])]
+    run = running_rows(rows, body, pt.w, 4 if kind == "Table" else 2)          # text in columns above or below something that is as wide as the page
+    solid += [r for r in text_w if r[7].a in run and r not in solid]
     solid = [r for r in solid if not (r[1] >= cy0 - 1 and r[3] <= cy1 + 1)]
     g = [b for b in graphics if b[2] - b[0] < pt.w * .98 or b[3] - b[1] < pt.h * .9]
+    g = [b for b in g if not (b[3] < pt.h * .07 and b[3] - b[1] < 20 and cy0 > pt.h * .12)]           # the bar and the label at the head of the page
     g = [b for b in g if (b[0] + b[2]) / 2 >= lim[0] and (b[0] + b[2]) / 2 <= lim[1]]
+    if lim != (0, pt.w):
+        # a rule across the page, or something that lies behind the paragraphs of the other column, is not part of a figure in this one
+        other = [r for r in rows if (r[0] + r[2]) / 2 < lim[0] or (r[0] + r[2]) / 2 > lim[1]]
+        beside = lambda b: sum(1 for r in other if abs(r[5] - body) < .9 and r[2] - r[0] > .28 * pt.w and len(re.findall(r"[A-Za-z]{2,}", r[4])) > 3 and r[1] > b[1] - 2 and r[3] < b[3] + 2)
+        g = [b for b in g if b[0] >= lim[0] - 14 and b[2] <= lim[1] + 14 or b[3] - b[1] > 6 and beside(b) < 3]
 
     def collect(y0, y1):
         y0, y1 = max(0, y0), min(pt.h, y1)

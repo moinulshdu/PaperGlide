@@ -18,14 +18,14 @@ UNITS = {
     "Å": "angstrom", "Å": "angstrom", "s": "second", "ms": "millisecond", "µs": "microsecond", "μs": "microsecond", "ns": "nanosecond", "ps": "picosecond", "fs": "femtosecond",
     "min": "minute", "h": "hour", "hr": "hour", "hrs": "hour", "d": "day", "K": "kelvin", "mK": "millikelvin", "eV": "electron volt", "meV": "milli electron volt", "keV": "kilo electron volt", "MeV": "mega electron volt",
     "J": "joule", "kJ": "kilojoule", "mJ": "millijoule", "nJ": "nanojoule", "pJ": "picojoule", "µJ": "microjoule", "μJ": "microjoule", "kcal": "kilocalorie", "cal": "calorie", "W": "watt", "mW": "milliwatt", "kW": "kilowatt", "µW": "microwatt", "μW": "microwatt",
-    "V": "volt", "mV": "millivolt", "kV": "kilovolt", "A": "ampere", "mA": "milliampere", "µA": "microampere", "μA": "microampere", "nA": "nanoampere", "Hz": "hertz", "kHz": "kilohertz", "MHz": "megahertz", "GHz": "gigahertz", "THz": "terahertz",
-    "g": "gram", "mg": "milligram", "kg": "kilogram", "µg": "microgram", "μg": "microgram", "L": "liter", "mL": "milliliter", "ml": "milliliter", "µL": "microliter", "μL": "microliter",
+    "V": "volt", "mV": "millivolt", "kV": "kilovolt", "A": "ampere", "mA": "milliampere", "µA": "microampere", "μA": "microampere", "nA": "nanoampere", "pA": "picoampere", "mHz": "millihertz", "\u00b5V": "microvolt", "\u03bcV": "microvolt", "\u00b5eV": "micro electron volt", "\u03bceV": "micro electron volt", "G\u03a9": "gigaohm", "G\u2126": "gigaohm", "M\u2126": "megaohm", "k\u2126": "kiloohm", "Hz": "hertz", "kHz": "kilohertz", "MHz": "megahertz", "GHz": "gigahertz", "THz": "terahertz",
+    "g": "gram", "mg": "milligram", "kg": "kilogram", "µg": "microgram", "μg": "microgram", "L": "liter", "mL": "milliliter", "ml": "milliliter", "µL": "microliter", "μL": "microliter", "µl": "microliter", "μl": "microliter", "nL": "nanoliter", "l": "liter",
     "mol": "mole", "mmol": "millimole", "µmol": "micromole", "μmol": "micromole", "nmol": "nanomole", "M": "molar", "mM": "millimolar", "pM": "picomolar", "µM": "micromolar", "μM": "micromolar", "nM": "nanomolar",
     "Pa": "pascal", "kPa": "kilopascal", "MPa": "megapascal", "GPa": "gigapascal", "bar": "bar", "mbar": "millibar", "atm": "atmosphere", "Torr": "torr", "mTorr": "millitorr", "N": "newton", "T": "tesla", "mT": "millitesla",
     "C": "coulomb", "F": "farad", "Ω": "ohm", "Ω": "ohm", "kΩ": "kiloohm", "MΩ": "megaohm", "S": "siemens", "rpm": "revolution per minute", "ppm": "part per million", "ppb": "part per billion", "Da": "dalton", "kDa": "kilodalton",
     "wt": "weight", "vol": "volume", "°C": "degree Celsius", "°F": "degree Fahrenheit", "°": "degree", "dpi": "dot per inch", "fps": "frame per second", "GB": "gigabyte", "MB": "megabyte", "px": "pixel", "sr": "steradian", "rad": "radian", "mrad": "milliradian", "dB": "decibel"}
-SAME = {"kelvin", "millikelvin", "molar", "millimolar", "micromolar", "nanomolar", "hertz", "kilohertz", "megahertz", "gigahertz", "terahertz", "siemens", "weight", "volume", "torr", "millitorr", "bar"}
-ONLY_AFTER_NUMBER = {"m", "s", "h", "d", "K", "J", "W", "V", "A", "g", "L", "M", "N", "T", "C", "F", "S", "min", "cal", "bar", "um", "ms", "hr", "hrs", "wt", "vol", "MB", "px", "rad", "sr", "ps", "ns", "fs", "pm", "fm", "mm", "km", "cm", "dB", "Da", "mol", "mg"}
+SAME = {"kelvin", "millihertz", "millikelvin", "molar", "millimolar", "micromolar", "nanomolar", "hertz", "kilohertz", "megahertz", "gigahertz", "terahertz", "siemens", "weight", "volume", "torr", "millitorr", "bar"}
+ONLY_AFTER_NUMBER = {"m", "s", "h", "d", "K", "J", "W", "V", "A", "g", "L", "M", "N", "T", "C", "F", "S", "min", "cal", "bar", "um", "ms", "hr", "hrs", "wt", "vol", "MB", "px", "rad", "sr", "ps", "ns", "fs", "pm", "fm", "mm", "km", "cm", "dB", "Da", "mol", "mg", "l"}
 
 
 def unit_word(u, many=True):
@@ -50,7 +50,7 @@ COUNT = ["", "mono", "di", "tri", "tetra", "penta", "hexa", "hepta", "octa", "no
 COMPOUNDS = {"H2O": "water", "D2O": "heavy water", "CO2": "carbon dioxide", "CO": "carbon monoxide", "O2": "oxygen", "N2": "nitrogen", "H2": "hydrogen", "Ar": "argon", "He": "helium", "NaOH": "sodium hydroxide", "KOH": "potassium hydroxide",
              "HCl": "hydrochloric acid", "H2SO4": "sulfuric acid", "HNO3": "nitric acid", "NH3": "ammonia", "NH4Cl": "ammonium chloride", "CH4": "methane", "CH3OH": "methanol", "CHCl3": "chloroform", "CDCl3": "deuterated chloroform", "C6D6": "deuterated benzene",
              "SiO2": "silica", "Fe3O4": "magnetite", "NaBH4": "sodium borohydride", "H2O2": "hydrogen peroxide", "NaCl": "sodium chloride", "PbSO4": "lead sulfate", "CdSO4": "cadmium sulfate", "CaCO3": "calcium carbonate", "BN": "boron nitride", "GaN": "gallium nitride",
-             "MoS2": "molybdenum disulfide", "WS2": "tungsten disulfide", "WSe2": "tungsten diselenide", "MoSe2": "molybdenum diselenide", "NO2": "nitrogen dioxide", "SO2": "sulfur dioxide", "CS2": "carbon disulfide", "AgNO3": "silver nitrate"}
+             "MoS2": "molybdenum disulfide", "WS2": "tungsten disulfide", "WSe2": "tungsten diselenide", "MoSe2": "molybdenum diselenide", "NH4": "ammonium", "SiGe": "silicon germanium", "NO2": "nitrogen dioxide", "SO2": "sulfur dioxide", "CS2": "carbon disulfide", "AgNO3": "silver nitrate"}
 
 
 def compound(t):

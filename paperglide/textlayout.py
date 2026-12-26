@@ -39,6 +39,9 @@ def lines_of(pt):
         if idx:
             b, l, s = bx[idx], lo[idx], sz[idx]
             ms = float(np.median(s)) if len(s) else 0
+            word = [k for k in idx if ch[k].isalpha()]
+            if 3 <= len(word) < .7 * len(idx):               # "techniques.2,7,9,11-13": the letters give the size, not the raised numbers
+                ms = max(ms, float(np.median(sz[word])))
             near = np.abs(s - ms) <= .15 * max(ms, 1)
             y0, y1 = b[:, 1].min(), b[:, 3].max()
             if near.any():                                 # even height along the line
@@ -70,6 +73,11 @@ def lines_of(pt):
                 ly0, ly1 = min(ly0, y0) if y0 > ly0 - hh else y0, max(ly1, y1) if y1 < ly1 + hh else y1
             lx1 = max(lx1, x1)
     close(n)
+    if out and scanned(pt):                      # the sizes of a scan jump about: lines close to the usual size have the usual size
+        body = body_size(pt)
+        for q in out:
+            if abs(q.size - body) < .13 * body and q.b - q.a > 12:
+                q.size = body
     pt.lines = out
     return out
 
@@ -174,7 +182,7 @@ def _merge_bands(rects):
     return [tuple(float(v) for v in r) for r in out]
 
 
-_CONTROL = {"\x00": "(", "\x01": ")", "\x10": "(", "\x11": ")", "\x12": "(", "\x13": ")", "\x14": "[", "\x15": "]",
+_CONTROL = {"\u200b": "", "\x00": "(", "\x01": ")", "\x10": "(", "\x11": ")", "\x12": "(", "\x13": ")", "\x14": "[", "\x15": "]",
             "\x1a": "{", "\x1b": "}"}                       # big brackets of TeX's maths font
 
 
@@ -409,11 +417,24 @@ def column_at(pt, x, y=None):
 def body_size(pt):
     if not len(pt.size):
         return 10.0
-    s = pt.size[(pt.size > 0)]
+    solid = np.fromiter((not c.isspace() for c in pt.chars), bool, len(pt.chars))
+    s = pt.size[(pt.size > 1.2) & solid]
     if not len(s):
         return 10.0
     v, c = np.unique(np.round(s, 1), return_counts=True)
+    if scanned(pt):
+        return round(float(np.median(s)), 1)
     return float(v[c.argmax()])
+
+
+def scanned(pt):
+    """The invisible text of a scanned page: nearly every word has its own letter size."""
+    s = pt.size[pt.size > 1.2]
+    if len(s) < 400:
+        return False
+    v, c = np.unique(np.round(s, 1), return_counts=True)
+    c = np.sort(c)[::-1]
+    return c[:2].sum() < .42 * len(s) and len(v) > 12
 
 
 # ------------------------------------------------------------------ tables
