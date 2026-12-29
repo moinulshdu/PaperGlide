@@ -26,6 +26,7 @@ class SyncWindow(QDialog):
         self.toast = Toast(self)
         syncing.changed.connect(self.show_state)
         syncing.code.connect(self._code)
+        syncing.asked.connect(self._switched)
         self.t = QTimer(self, interval=20000)
         self.t.timeout.connect(self.show_state)
         self.t.start()
@@ -85,6 +86,11 @@ class SyncWindow(QDialog):
                 others = sorted(n for d, n in y.s.names.items() if d != y.s.dev)
                 self.others.setText("Together with: " + ", ".join(others) if others else "No other device has joined yet. Connect the next one with the setup code below.")
                 self.now.setEnabled(not y.busy)
+                self.who.setText("Google account: " + y.s.who if y.s.who else "")
+                self.who.setVisible(bool(y.s.who))
+                used = y.s.audio_used / 1e6
+                self.aud.setText(y.audio_error or ("%d MB of audio are in Google Drive." % round(used) if used >= .5 else ""))
+                self.aud.setVisible(bool(self.aud.text()))
 
     # ---- not set up
     def _setup(self):
@@ -160,7 +166,8 @@ class SyncWindow(QDialog):
         self.big.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.big.setStyleSheet("font-size: 32px; font-weight: 700; letter-spacing: 3px; padding: 18px;")
         v.addWidget(self.big)
-        v.addWidget(self._soft("Sign in with the same Google account on all your devices, and allow the access. This window goes on by itself."))
+        v.addWidget(self._soft(("Choose the NEW Google account in the browser. " if self.y.old else "Sign in with the same Google account on all your devices. ") +
+                               "When Google asks for access, allow it, and tick the box for Google Drive if there is one. This window goes on by itself."))
         self.go = _button("Copy the code and open Google", self._open, True)
         self.go.setEnabled(False)
         v.addLayout(self._row(_button("Cancel", self.y.cancel), None, self.go))
@@ -174,6 +181,8 @@ class SyncWindow(QDialog):
         self.now = tool_button("rot", "Sync now", self.theme)
         self.now.clicked.connect(y.round)
         v.addLayout(self._row(self.st, None, self.now))
+        self.who = self._soft("")
+        v.addWidget(self.who)
         self.others = self._soft("")
         v.addWidget(self.others)
         name = QLineEdit(y.s.name)
@@ -194,7 +203,7 @@ class SyncWindow(QDialog):
         q = QVBoxLayout(f)
         q.setContentsMargins(14, 12, 14, 12)
         q.setSpacing(9)
-        for k, t in (("words", "My words and word libraries"), ("places", "Reading and listening places"), ("choices", "Voice, speed and what is read")):
+        for k, t in (("words", "My words and word libraries"), ("places", "Reading and listening places, and the lines beside what I heard"), ("choices", "Voice, speed and what is read")):
             c = QCheckBox(t)
             c.setChecked(y.s.want[k])
 
@@ -205,8 +214,33 @@ class SyncWindow(QDialog):
             c.toggled.connect(flip)
             q.addWidget(c)
         v.addWidget(f)
+        f = QFrame(objectName="panel")
+        q = QVBoxLayout(f)
+        q.setContentsMargins(14, 12, 14, 12)
+        q.setSpacing(8)
+        st = self.win.set
+        q.addWidget(QLabel("Audio of my papers", objectName="head"))
+        q.addWidget(self._soft("A paper that is ready to listen on one device need not be prepared on the others. About 25 MB for 50 minutes. The PDF itself is not uploaded; it must be on both devices."))
+
+        def pick(k, val):
+            st[k] = val
+            st.save()
+            if k == "audio_sync" and val != "off" and not st["auto_prepare"] and not self.win.papers.worker.first:
+                self.toast.say("Prepare papers in Tools \u203a Saved Audio; then they go to your other devices.", 6000)
+            y.soon(300)
+        from .widgets import segmented
+        q.addWidget(segmented([("off", "Off"), ("chosen", "Papers I choose"), ("all", "All prepared papers")], st["audio_sync"], lambda k: pick("audio_sync", k), self.theme))
+        q.addWidget(self._soft("To choose a paper, right-click it in the list of open PDFs: Send Audio to My Devices."))
+        r = QHBoxLayout()
+        r.addWidget(QLabel("Space in Google Drive"))
+        r.addStretch()
+        r.addWidget(segmented([(500, "500 MB"), (1000, "1 GB"), (3000, "3 GB"), (10000, "10 GB")], st["audio_drive"], lambda k: pick("audio_drive", k), self.theme))
+        q.addLayout(r)
+        self.aud = self._soft("")
+        q.addWidget(self.aud)
+        v.addWidget(f)
         v.addWidget(self._step("+", "Connect a phone or another computer", "Copy the setup code, send it to yourself, and paste it in PaperGlide there. Keep it to yourself; it does not contain your sign-in.", _button("Copy the setup code", self._give, True)))
-        v.addLayout(self._row(_button("Disconnect this computer", self._leave), None, _button("Delete from Google Drive\u2026", self._erase)))
+        v.addLayout(self._row(_button("Switch Google account\u2026", self._switch), _button("Disconnect this computer", self._leave), None, _button("Delete from Google Drive\u2026", self._erase)))
 
     def _give(self):
         s = self.y.s.secret
@@ -222,6 +256,37 @@ class SyncWindow(QDialog):
         m.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
         m.exec()
         return m.clickedButton() is a
+
+    def _switch(self):
+        """Another account: what will happen is said first."""
+        y, mb = self.y, self.y.s.audio_used / 1e6
+        m = QMessageBox(self)
+        m.setWindowTitle("Switch Google account")
+        m.setText("Connect this computer with another Google account?")
+        m.setInformativeText("1. Google opens in your browser and asks for a short code. Choose the NEW account there. If the old one appears, click \u201cUse another account\u201d.\n"
+                             "2. Everything on this computer goes to a new folder \u201cPaperGlide Sync\u201d in the new account.%s\n"
+                             "3. Then switch your other devices in the same way.\n\n"
+                             "Your words, places and audio on this computer stay. If you cancel, the old account stays connected." % (" About %d MB of audio go up again." % round(mb) if mb >= 1 and self.win.set["audio_sync"] != "off" else ""))
+        a = m.addButton("Continue", QMessageBox.ButtonRole.AcceptRole)
+        m.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        m.exec()
+        if m.clickedButton() is a:
+            y.switch()
+
+    def _switched(self, old, new):
+        if not old:
+            return self.toast.say("Connected with %s." % new if new else "Connected.", 5000)
+        m = QMessageBox(self)
+        m.setWindowTitle("Switch Google account")
+        m.setText("This computer now uses %s." % new)
+        m.setInformativeText("Delete the old folder \u201cPaperGlide Sync\u201d in %s?\n\nChoose \u201cKeep it for now\u201d while other devices still use the old account. You can delete the folder later on drive.google.com." % old)
+        m.addButton("Keep it for now", QMessageBox.ButtonRole.RejectRole)
+        a = m.addButton("Delete the old folder", QMessageBox.ButtonRole.DestructiveRole)
+        m.exec()
+        if m.clickedButton() is a:
+            self.y.erase_old(lambda err: self.toast.say("The old folder was deleted." if err is None else str(err), 6000))
+        else:
+            self.y.old = None
 
     def _leave(self):
         if self._sure("Stop syncing on this computer?", "Your words and places stay here and on the other devices.", "Disconnect"):

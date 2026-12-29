@@ -6,6 +6,16 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 P = {
+    'phones': '<path d="M4 14v-2a8 8 0 0116 0v2"/><rect x="3" y="13.500" width="4.200" height="6.500" rx="1.800"/><rect x="16.800" y="13.500" width="4.200" height="6.500" rx="1.800"/>',
+    'saved': '<path d="M12 4v11M7.500 11l4.500 4.500 4.500-4.500M5 20h14"/>',
+    'peak': '<path d="M3 19c5 0 5-14 9-14s4 14 9 14"/><path d="M12 5v14" stroke-dasharray="2 2.500"/>',
+    'cutx': '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M2 12h20"/>',
+    'cuty': '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 2v20"/>',
+    'cutfree': '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M3 18L21 6"/>',
+    'bar': '<rect x="9" y="3" width="6" height="18" rx="1.500"/><path d="M9 8h6M9 12h6M9 16h6"/>',
+    'curves': '<path d="M3 20h18M4 16c4 0 4-9 8-9s4 6 8 6"/><path d="M4 11c4 0 5-6 8-6"/>',
+    'printer': '<path d="M7 9V4h10v5M7 17H5a2 2 0 01-2-2v-4a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2h-2"/><rect x="7" y="14" width="10" height="6" rx="1"/>',
+    'star': '<path d="M12 4l2.400 5.100 5.600.7-4.100 3.800 1.100 5.500-5-2.800-5 2.800 1.100-5.500L4 9.800l5.600-.7z"/>',
     'secprev': '<path d="M19 6l-6 6 6 6M12.500 6l-6 6 6 6M4 6v12"/>',
     'secnext': '<path d="M5 6l6 6-6 6M11.500 6l6 6-6 6M20 6v12"/>',
     'moon': '<path d="M19 14.500A8 8 0 019.500 5 8 8 0 1019 14.500z"/>',

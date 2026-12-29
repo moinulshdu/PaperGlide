@@ -148,14 +148,14 @@ def _symbols(tp, chars):
 
 class PageText:
     """Characters of one page with their boxes (numpy arrays, view points)."""
-    __slots__ = ("chars", "text", "box", "loose", "size", "bold", "lines", "stacks", "w", "h", "ocr", "_words", "turn", "pw", "ph")
+    __slots__ = ("chars", "text", "box", "loose", "size", "bold", "lines", "stacks", "w", "h", "ocr", "_words", "_cites", "turn", "pw", "ph")
 
     def __init__(self, chars, box, loose, size, bold, w, h, ocr=False):
         self.chars, self.box, self.loose, self.size, self.bold = chars, box, loose, size, bold
         self.text = "".join(chars)
         self.w, self.h, self.ocr = w, h, ocr
         self.lines = self.stacks = None
-        self._words = None
+        self._words = self._cites = None
         self.pw, self.ph = w, h
         self.turn = 0
         n = min(len(chars), 6000)

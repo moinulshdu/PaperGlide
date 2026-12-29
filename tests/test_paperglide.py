@@ -24,7 +24,9 @@ from paperglide import analysis, saver  # noqa: E402
 from paperglide import textlayout as T  # noqa: E402
 from paperglide.app import make_app  # noqa: E402
 
-app = make_app(["paperglide"])
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+app = QApplication.instance() or make_app(["paperglide"])
 
 
 def wait(f, s=20):

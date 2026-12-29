@@ -219,58 +219,228 @@ class Axis:
         return x.fit()
 
 
-def _ticks(a, box, side):
-    """Positions of the little marks on an axis."""
+def _edge(dark, box, side, sign):
+    """Pixels from the middle of the axis line to its rim, on one side."""
+    x0, y0, x1, y1 = box
+    H, W = dark.shape
+    n = 0
+    for d in range(1, 13):
+        if side == "x":
+            row = dark[y1 + sign * d, max(0, x0):x1 + 1] if 0 <= y1 + sign * d < H else None
+        else:
+            row = dark[max(0, y0):y1 + 1, x0 + sign * d] if 0 <= x0 + sign * d < W else None
+        if row is None or not len(row) or float(row.mean()) < .6:
+            break
+        n = d
+    return n
+
+
+def _marks(a, box, side):
+    """The little marks on an axis: [(position, length)]."""
     x0, y0, x1, y1 = box
     dark = a.max(2) < 170
     H, W = dark.shape
-    if side == "x":
-        out = np.zeros(W, bool)
-        for d in (4, 5, -4, -5):
-            y = y1 + d
-            if 0 <= y < H:
-                near = dark[max(0, min(y1 + (1 if d > 0 else -1) * 3, H - 1))]
-                out |= dark[y] & near
-        out[:max(0, x0 - 2)] = False
-        out[x1 + 3:] = False
-    else:
-        out = np.zeros(H, bool)
-        for d in (4, 5, -4, -5):
-            x = x0 + d
-            if 0 <= x < W:
-                near = dark[:, max(0, min(x0 + (1 if d > 0 else -1) * 3, W - 1))]
-                out |= dark[:, x] & near
-        out[:max(0, y0 - 2)] = False
-        out[y1 + 3:] = False
+    n = W if side == "x" else H
+    out = np.zeros(n, bool)
+    lo, hi = (x0, x1) if side == "x" else (y0, y1)
+    rim = {}
+    for sign in (1, -1):
+        e = rim[sign] = _edge(dark, box, side, sign)
+        for d in (e + 4, e + 5):
+            k = (y1 if side == "x" else x0) + sign * d
+            q = (y1 if side == "x" else x0) + sign * (e + 3)
+            if 0 <= k < (H if side == "x" else W) and 0 <= q < (H if side == "x" else W):
+                m = (dark[k] & dark[q]) if side == "x" else (dark[:, k] & dark[:, q])
+                if float(m[max(0, lo):hi + 1].mean()) < .5:      # not where the plot itself is dark
+                    out |= m
+    out[:max(0, lo - 4)] = False
+    out[hi + 5:] = False
     s, e = _runs(out)
-    return [(p + q - 1) / 2 for p, q in zip(s.tolist(), e.tolist()) if q - p <= 9]
+    most = int(.05 * max(H, W)) + 6
+    wide = max(9, int(.011 * max(H, W)))
+    res = []
+    for p, q in zip(s.tolist(), e.tolist()):
+        if q - p > wide:
+            continue
+        t = (p + q - 1) / 2
+        k = int(t)
+        best = 0
+        for sign in (1, -1):
+            m = 0
+            for d in range(rim[sign] + 2, rim[sign] + most):
+                if side == "x":
+                    y = y1 + sign * d
+                    if not (0 <= y < H and dark[y, k]):
+                        break
+                else:
+                    x = x0 + sign * d
+                    if not (0 <= x < W and dark[k, x]):
+                        break
+                m += 1
+            if m < most - 3:                           # a grid line or a curve is no mark
+                best = max(best, m)
+        res.append((t, best))
+    return res
+
+
+def _nearest(p, ticks, tol):
+    """The mark that belongs to a number: a long one if there is one."""
+    near = [t for t in ticks if abs(t[0] - p) < tol]
+    if not near:
+        return p
+    top = max(t[1] for t in near)
+    return min([t for t in near if t[1] >= .8 * top], key=lambda t: abs(t[0] - p))[0]
+
+
+def _is_log(ticks, p, q):
+    """Are the marks between two positions those of one decade?"""
+    if abs(q - p) < 18:
+        return False
+    tol = max(1.6, .012 * abs(q - p))
+    n = 0
+    for k in range(2, 10):
+        at = p + (q - p) * math.log10(k)
+        if any(abs(t[0] - at) < tol for t in ticks):
+            n += 1
+    lin = 0
+    for k in range(1, 10):
+        at = p + (q - p) * k / 10
+        if any(abs(t[0] - at) < tol for t in ticks):
+            lin += 1
+    return n >= 6 and n > lin
+
+
+def _powers(nums, ticks):
+    """"102", "101", "100" beside a logarithmic axis are 10^2, 10^1, 10^0: a small raised digit was read as a normal one."""
+    p = []
+    for n in nums:
+        m = re.match("^10([-\u2212\u2013]?\\d)$", n[0].replace(" ", ""))
+        if m:
+            p.append((int(m.group(1).replace("\u2212", "-").replace("\u2013", "-")), n))
+    if len(p) < 2:
+        return nums
+    p.sort(key=lambda t: t[0])
+    for k in range(1, len(p)):
+        if p[k][0] - p[k - 1][0] == 1 and _is_log(ticks, p[k - 1][1][1], p[k][1][1]):
+            for e, n in p:
+                n[2] = 10.0 ** e
+            break
+    return nums
+
+
+def _digits(ax, ticks, lo, hi):
+    """On a logarithmic axis a single "4" can mean 0.4 or 40, and decades without a readable number are added."""
+    if ax.scale != "log" or not ax.ready:
+        return ax
+    for m in ax.marks:
+        if not m["ok"] and 1 <= m["v"] <= 9 and m["v"] == int(m["v"]):
+            t = (m["p"] - ax.k["a"]) / ax.k["b"] - math.log10(m["v"])
+            if abs(t - round(t)) * abs(ax.k["b"]) < ax.k["tol"]:
+                m["v"] = m["v"] * 10.0 ** int(round(t))
+    ax.fit()
+    if len([m for m in ax.marks if m["ok"]]) < 2 or not ax.ready:
+        return ax
+    a, b = (lo - ax.k["a"]) / ax.k["b"], (hi - ax.k["a"]) / ax.k["b"]
+    for e in range(int(math.ceil(min(a, b) - .02)), int(math.floor(max(a, b) + .02)) + 1):
+        at = ax.k["a"] + ax.k["b"] * e
+        near = [t for t in ticks if abs(t[0] - at) < max(2.5, .02 * abs(ax.k["b"]))]
+        if near and not any(abs(m["p"] - at) < max(6, .05 * abs(ax.k["b"])) for m in ax.marks) and len(ax.marks) < 12:
+            ax.marks.append(dict(v=10.0 ** e, p=float(min(near, key=lambda t: abs(t[0] - at))[0]), ok=True))
+    ax.marks.sort(key=lambda m: m["p"])
+    return ax.fit()
 
 
 def find_axes(a, box, words):
     """Two Axis objects from the numbers around the plot, and the titles. words: [(text, x0, y0, x1, y1)]."""
     x0, y0, x1, y1 = box
     H, W = a.shape[:2]
-    nums = [(value_of(t), (p + r) / 2, (q + s) / 2, p, q, r, s) for t, p, q, r, s in words]
+    nums = [(value_of(t), (p + r) / 2, (q + s) / 2, p, q, r, s, t) for t, p, q, r, s in words]
     nums = [n for n in nums if n[0] is not None]
-    below = [n for n in nums if n[4] > y1 - 3 and x0 - .08 * W < n[1] < x1 + .08 * W]
+    tx, ty = _marks(a, box, "x"), _marks(a, box, "y")
+    every = [n for n in nums if n[4] > y1 - 3 and x0 - .08 * W < n[1] < x1 + .08 * W]
+    below = every
     left = [n for n in nums if n[5] < x0 + 4 and y0 - .06 * H < n[2] < y1 + .06 * H]
     if below:                                          # only the row of numbers next to the axis
         top = min(n[4] for n in below)
         h = float(np.median([n[6] - n[4] for n in below]))
         below = [n for n in below if n[4] < top + .8 * h + 2]
+        long = max([t[1] for t in tx] + [0])
+        if long and len(below) < len(every):           # a decade can stand a line lower, under its long mark
+            for n in every:
+                if n not in below and n[0] > 0 and n[4] < top + 2.4 * h + 2 and math.log10(n[0]) == round(math.log10(n[0])) and any(t[1] >= .8 * long and abs(t[0] - n[1]) < .5 * h for t in tx):
+                    below.append(n)
     if left:
         edge = max(n[5] for n in left)
         w = max(n[5] - n[3] for n in left)
         left = [n for n in left if n[5] > edge - max(1.0 * w, 14)]
-    snap = lambda p, t, tol: min(t, key=lambda q: abs(q - p)) if t and min(abs(q - p) for q in t) < tol else p
-    tx, ty = _ticks(a, box, "x"), _ticks(a, box, "y")
     hx = float(np.median([n[6] - n[4] for n in below])) if below else 10
-    ax = Axis(sorted([(n[0], snap(n[1], tx, .55 * hx)) for n in below], key=lambda t: t[1]))
-    ay = Axis(sorted([(n[0], snap(n[2], ty, .55 * hx)) for n in left], key=lambda t: t[1]))
+    hy = float(np.median([n[6] - n[4] for n in left])) if left else hx
+    qx = _powers([[n[7], _nearest(n[1], tx, .55 * hx), n[0]] for n in below], tx)
+    qy = _powers([[n[7], _nearest(n[2], ty, .55 * hy), n[0]] for n in left], ty)
+    ax = _digits(Axis(sorted([(n[2], n[1]) for n in qx], key=lambda t: t[1])), tx, x0 - 3, x1 + 3)
+    ay = _digits(Axis(sorted([(n[2], n[1]) for n in qy], key=lambda t: t[1])), ty, y0 - 3, y1 + 3)
     used = max([n[6] for n in below] + [y1])
     title = " ".join(t for t, p, q, r, s in sorted(words, key=lambda w: (round(w[2] / 6), w[1])) if q > used - 2 and value_of(t) is None and s < used + 4.5 * hx)
     ytitle = " ".join(t for t, p, q, r, s in words if r < min([n[3] for n in left] + [x0]) and value_of(t) is None and s - q > 1.5 * (r - p))
     return ax, ay, title.strip()[:60], ytitle.strip()[:60]
+
+
+def on_lines(a, box):
+    """The same box with its left and lower side on the black lines of the frame, if there are any."""
+    x0, y0, x1, y1 = box
+    dark = a.max(2) < 170
+    H, W = dark.shape
+    best = [0, x0, 0, y1]
+    for d in range(-6, 7):
+        if 0 <= x0 + d < W:
+            v = float(dark[max(0, y0):y1, x0 + d].mean())
+            if v > max(.6, best[0]):
+                best[0], best[1] = v, x0 + d
+        if 0 <= y1 + d < H:
+            v = float(dark[y1 + d, max(0, x0):x1].mean())
+            if v > max(.6, best[2]):
+                best[2], best[3] = v, y1 + d
+    return best[1], y0, x1, best[3]
+
+
+def bar_axis(a, bar, up, words):
+    """The numbers beside a color bar: (Axis, the words that were used)."""
+    x0, y0, x1, y1 = bar
+    H, W = a.shape[:2]
+    sides = [[], []]                                   # after the bar (right, below) and before it
+    factor, used = 1.0, []
+    for w in words:
+        t, p, q, r, s = w
+        v = value_of(t)
+        h = s - q
+        if v is None:
+            continue
+        if up and p < x1 + .06 * W and r > x0 - .02 * W and (s < y0 - .1 * h or q > y1 + .6 * h) and ("^" in t or "e" in t.lower()) and abs(y0 - s) < 3 * h + 4:
+            factor = v                                 # "x10^-3" over the bar
+            used.append(w)
+            continue
+        c = (q + s) / 2 if up else (p + r) / 2
+        if not ((y0 if up else x0) - .8 * h < c < (y1 if up else x1) + .8 * h):
+            continue
+        if up:
+            d = [p - x1, x0 - r]
+        else:
+            d = [q - y1, y0 - s]
+        for k in (0, 1):
+            if -.3 * h < d[k] < (.12 * W if up else .12 * H) + h:
+                sides[k].append((v, c, h, d[k], w))
+    k = 0 if len(sides[0]) >= 2 or len(sides[0]) >= len(sides[1]) else 1
+    best = sides[k]
+    if len(best) > 2:                                  # one column of numbers, not the title behind it
+        near = min(n[3] for n in best)
+        best = [n for n in best if n[3] < near + 1.6 * n[2]]
+    box = ((x1 if k == 0 else x0), y0, W, y1) if up else (x0, 0, x1, (y1 if k == 0 else y0))
+    box = on_lines(a, box)
+    ticks = _marks(a, box, "y" if up else "x")
+    m = [[n[4][0], _nearest(n[1], ticks, .6 * n[2]), n[0]] for n in best]
+    ax = Axis(sorted([(q[2] * factor, q[1]) for q in _powers(m, ticks)], key=lambda t: t[1]))
+    lo, hi = (y0, y1) if up else (x0, x1)
+    return _digits(ax, ticks, lo - 3, hi + 3), used + [n[4] for n in best]
 
 
 # ------------------------------------------------------------------ curves
@@ -686,6 +856,16 @@ def words_from_page(pt, rect, scale):
             word += LIGATURES.get(c, c)
             bx = [float(b[0]), float(b[1]), float(b[2]), float(b[3])] if bx is None else [min(bx[0], b[0]), min(bx[1], b[1]), max(bx[2], b[2]), max(bx[3], b[3])]
         flush()
+    # digits that were drawn one by one
+    k = 1
+    while k < len(out):
+        p, q = out[k - 1], out[k]
+        if re.match("^[0-9.]+$", p[0]) and re.match("^[0-9.]+$", q[0]) and abs(p[5] - q[5]) < .06 * p[5] and abs(p[4] - q[4]) < .15 * p[5] and -.1 * p[5] < q[1] - p[3] < .2 * p[5]:
+            p[0] += q[0]
+            p[2], p[3], p[4] = min(p[2], q[2]), q[3], max(p[4], q[4])
+            del out[k]
+        else:
+            k += 1
     # an exponent stored on its own line
     k = 1
     while k < len(out):

@@ -5,12 +5,12 @@ from PySide6.QtGui import QColor
 
 LIGHT = dict(bg="#ffffff", strip="#e3e8eb", panel="#f4f7f8", canvas="#edf0f2", line="#d3dade", ink="#1b2430", soft="#4f5c67",
              icon="#33404b", field="#ecf0f2", accent="#0b5f66", on="#d5ebec", onink="#0b4f55", accentink="#ffffff", hover="#e9eef0",
-             sel="#8fc3f3", card="#ffffff", bad="#b42318")
+             sel="#8fc3f3", card="#ffffff", bad="#b42318", seg="#ffffff")
 SEPIA = dict(LIGHT, bg="#fbf7ee", strip="#e9e1d0", panel="#f6f0e3", canvas="#ece4d4", line="#d9cfba", field="#f0e8d8", hover="#eee6d5",
-             card="#fffaf0", on="#d9e6dc")
+             card="#fffaf0", seg="#fffaf0", on="#d9e6dc")
 NIGHT = dict(bg="#1a2127", strip="#12181d", panel="#1e262c", canvas="#12181d", line="#37424a", ink="#e6ebee", soft="#b4bfc6",
              icon="#d3dbe0", field="#2a343b", accent="#8fd3d8", on="#27474b", onink="#bfe9ec", accentink="#0b2f33", hover="#2a343b",
-             sel="#2f6ea5", card="#2a343b", bad="#ff9b8a")
+             sel="#2f6ea5", card="#2a343b", bad="#ff9b8a", seg="#3d5a61")
 THEMES = {"light": LIGHT, "sepia": SEPIA, "night": NIGHT}
 PAGE = {"light": QColor("#ffffff"), "sepia": QColor("#f8efda"), "night": QColor("#1e262c")}
 
@@ -35,7 +35,7 @@ QToolButton {{ border: 0; border-radius: 9px; background: transparent; padding: 
 QToolButton:hover {{ background: {hover}; }}
 QToolButton:checked {{ background: {on}; }}
 QToolButton#tool:checked {{ background: {accent}; }}
-QToolButton#segb:checked {{ background: {card}; }}
+QToolButton#segb:checked {{ background: {seg}; }}
 QToolButton::menu-indicator {{ image: none; }}
 QToolButton:focus, QPushButton:focus {{ outline: none; border: 2px solid {accent}; }}
 QPushButton {{ background: {field}; border: 1px solid {line}; border-radius: 9px; padding: 8px 14px; }}

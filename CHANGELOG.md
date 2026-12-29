@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.6.0 (December 2026)
+
+**Read Aloud**
+
+- **What you heard is marked.** A thin line in the margin stands beside every sentence that was read to its end. A small headphones sign shows where you stopped; click it to go on. Contents shows how much of each section you heard. Nothing is written into your PDF. Hide the lines with **View › Show What You Have Heard**.
+- **Saved audio.** PaperGlide keeps the sound of a paper, so it starts at once the next time, at any speed. **Tools › Saved Audio** can prepare whole papers in advance, one after another, in the order you choose. Automatic preparing is off until you switch it on. It waits for the charger unless you allow the battery.
+- Short first words such as "The", "In", "It" and "To" are no longer rushed.
+- The highlight no longer covers the first letter of the next sentence.
+- Bluetooth headphones no longer swallow the first word.
+
+**Lists**
+
+- Two small signs with a percentage: headphones for heard, an arrow for ready to listen. The arrow is orange while a paper is being prepared.
+- The file name stands below the title in the side list, Recent and the Listening List.
+
+**Citations**
+
+- Click [12], [3-6] or a raised citation number: a card shows the reference while the page stays where it is. From there you can open it online, search Google Scholar, open your own copy, copy it, or go to the list. It also works in papers without built-in links. Nothing goes online until you click.
+
+**Graphs**
+
+- **Contour plots and heat maps:** with a color bar, every color becomes a number. Look up values, cut through the plot in any direction, and save everything for Excel.
+- **Fit peaks:** position, height, width and area with their uncertainties (Gauss, Lorentz or mixed).
+- **Compare Curves:** keep curves from different papers and show them in one plot.
+- **Particle Sizes:** a histogram of your measurements, with average and spread.
+- The numbers on the axes are matched with the right marks, also on logarithmic axes.
+
+**Printing**
+
+- A new print window with a live preview: chosen pages, both sides, copies, black and white, 1 to 9 pages on a side, cut-off margins, with or without your markup, without the reference pages, or saved as a PDF.
+
+**Sync**
+
+- The audio of your papers can travel through your own Google Drive, so a paper is prepared only once. It is off until you switch it on. The lines beside what you heard travel too.
+- **Switch Google account** moves sync to another account. If you cancel, the old one stays.
+
 ## 1.5.0 (December 2026)
 
 Read Aloud was checked on 22 chemistry and physics papers (258 pages): modern journals, supporting information and old scans.

@@ -87,7 +87,12 @@ def page_script(e, doc, r, i, cache):
     if before is not None and i - 1 not in doc.index.pages:
         refs = science.ends_in_references(before[1], refs)
     r.fetch = get
-    return science.page_items(r, me[0], me[1], after, before, refs)
+    out = science.page_items(r, me[0], me[1], after, before, refs)
+    starts = {(it.get("page", i), it["a"]) for it in out}
+    for it in out:                               # the first letter after a line end belongs to the next sentence
+        if it["b"] - 1 > it["a"] and (it.get("page", i), it["b"] - 1) in starts:
+            it["b"] -= 1
+    return out
 
 
 # ------------------------------------------------------------------ the loudspeaker
@@ -117,6 +122,8 @@ class Speaker:
             if f.sampleFormat() not in (QAudioFormat.SampleFormat.Int16, QAudioFormat.SampleFormat.Float):
                 f.setSampleFormat(QAudioFormat.SampleFormat.Int16)
         self.fmt, self.float = f, f.sampleFormat() == QAudioFormat.SampleFormat.Float
+        # far below hearing, between the sentences and at the start: Bluetooth headphones stay awake and do not swallow the first word
+        self.hum = np.random.default_rng(1).uniform(-1, 1, V.RATE * 2).astype(np.float32) * .00025
         self.sink = QAudioSink(dev, f, parent)
         self.sink.setBufferSize(int(f.bytesForDuration(260000)))
         self.io = self.sink.start()
@@ -134,7 +141,14 @@ class Speaker:
         return (np.repeat(a[:, None], ch, 1) if ch > 1 else a).tobytes()
 
     def add(self, a):
+        if not self.clock:
+            if not self.written and not self.pending:
+                self.lead = .18
+                a = np.concatenate([np.zeros(int(V.RATE * self.lead), np.float32), a])
+            a = a + np.resize(self.hum, len(a))
         self.pending.append(self.convert(a))
+
+    lead = 0.0                                                   # a moment before the first word, for the headphones
 
     def feed(self):
         """Seconds of sound that were heard so far."""
@@ -160,7 +174,7 @@ class Speaker:
             else:
                 self.pending[0] = b[n:]
         waiting = self.sink.bufferSize() - self.sink.bytesFree()
-        return max(0, self.written - waiting) / self.fmt.bytesForDuration(1000000)
+        return max(0.0, max(0, self.written - waiting) / self.fmt.bytesForDuration(1000000) - self.lead)
 
     def pause(self, on):
         if self.clock:
@@ -188,6 +202,20 @@ class Reader(QObject):
     figure = Signal(object)              # (page, rect, name) of the figure whose caption is read, or None
     finished = Signal()                  # the whole paper was read
     marked = Signal(str)
+    played = Signal(object)              # a sentence was heard to its end
+
+    def kept(self):
+        """(store, paper) where the sound of this paper is kept, or None"""
+        p = self.papers
+        pid = p.pid(self.doc) if p is not None else None
+        return (p.store, pid) if pid and p.store.usable else None
+
+    def hungry(self):
+        """Is a sentence still to be made for the ears that wait?"""
+        with self.cv:
+            return any(q.get("audio") is None for q in [q for _, q in self.plan] + self.items[:AHEAD]) or len(self.plan) + len(self.items) < 2
+
+    papers = None
 
     def __init__(self, view, settings, words=None):
         super().__init__(view)
@@ -310,7 +338,7 @@ class Reader(QObject):
                         self.cv.wait(.5)
                 voice, speed = self.set["voice"], self.set["voice_speed"]
             try:
-                a = _voice.make(it["say"], voice, speed * (.94 if it["kind"] == "head" else .85 if it["kind"] == "slow" else 1))
+                a = _voice.sentence(it["say"], voice, .94 if it["kind"] == "head" else .85 if it["kind"] == "slow" else 1.0, speed, self.kept())
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -354,6 +382,7 @@ class Reader(QObject):
             return
         while len(self.plan) > 1 and self.heard >= self.plan[1][0] - .02:
             self.done.append(self.plan.pop(0)[1])
+            self.played.emit(self.done[-1])
             del self.done[:-40]
             with self.cv:
                 self.cv.notify()
@@ -361,6 +390,7 @@ class Reader(QObject):
             self._show(self.plan[0][1])
         if self.plan and len(self.plan) == 1 and self.heard >= self.end - .03:
             self.done.append(self.plan.pop(0)[1])
+            self.played.emit(self.done[-1])
         self._set_busy(not self.plan)
         if not self.plan and not self.items and not self.pages_busy and self.r is not None and self.next_page >= self.doc.n:
             self._end()
@@ -573,6 +603,7 @@ class Reader(QObject):
             self._speaking = False
             if self.now is not None:
                 self.done.append(self.now)
+                self.played.emit(self.now)
             self.now = None
         elif n == "Error" and self.on:
             self.stop()

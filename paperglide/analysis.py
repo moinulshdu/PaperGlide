@@ -39,10 +39,10 @@ def starts_caption(t, before, x0, y0, size, body=None):
 
 class PageIndex:
     """What was found on one page (light enough to keep for every page)."""
-    __slots__ = ("page", "heads", "caps", "eqs", "refs", "doi", "body", "first", "boxes")
+    __slots__ = ("page", "heads", "caps", "eqs", "refs", "doi", "body", "first", "boxes", "maybe")
 
     def __init__(self, page):
-        self.page, self.heads, self.caps, self.eqs, self.refs = page, [], [], [], []
+        self.page, self.heads, self.caps, self.eqs, self.refs, self.maybe = page, [], [], [], [], []
         self.doi, self.body, self.first, self.boxes = None, 10.0, "", []
 
 
@@ -65,6 +65,9 @@ def rows_of(pt):
                 continue
         out.append([ln.x0, ln.y0, ln.x1, ln.y1, t, ln.size, ln.bold, ln])
     return out
+
+
+BARE = re.compile(r"^\s*(\d{1,3})\s*(?=[A-Z\u00c0-\u00dd(][\w.\u2019'-]*[\s.])")
 
 
 def index_page(eng, docid, i, count):
@@ -158,6 +161,15 @@ def index_page(eng, docid, i, count):
                 y, x1 = rows[j][3], max(x1, rows[j][2])
                 j += 1
             ix.refs.append((next(g for g in m.groups() if g), i, (x0 - 3, y0 - 3, x1 + 3, y + 3), in_refs))
+        # "17 A. Author" or a small raised 17 before the author: only a list when 1, 2, 3, ... follow each other (DocIndex.listed)
+        m = BARE.match(t)
+        if m:
+            y, x2 = y1, x1
+            j = k + 1
+            while j < len(rows) and rows[j][1] - y < .8 * size and rows[j][1] > y0 and not BARE.match(rows[j][4]) and abs(rows[j][0] - x0) < 40 and j - k < 14:
+                y, x2 = rows[j][3], max(x2, rows[j][2])
+                j += 1
+            ix.maybe.append((int(m[1]), i, (x0 - 3, y0 - 3, x2 + 3, y + 3)))
     # four or more lines in a row are a paragraph: on a page full of references the text around them looks large
     drop = set()
     for n in range(len(at)):
@@ -315,6 +327,23 @@ class DocIndex:
     def _all(self, name):
         return [x for p in sorted(self.pages) for x in getattr(self.pages[p], name)]
 
+    def listed(self):
+        """References that begin with a bare number: {number: (page, rect)}. The longest row of 1, 2, 3, ... (one may be missing)."""
+        if self._listed[0] != len(self.pages):
+            l, best = self._all("maybe"), []
+            for s in [k for k, q in enumerate(l) if q[0] == 1][:12]:
+                c, now = [], 0
+                for q in l[s:]:
+                    if q[0] == now + 1 or q[0] == now + 2 and len(c) > 4:
+                        c.append(q)
+                        now = q[0]
+                if len(c) > len(best):
+                    best = c
+            self._listed = (len(self.pages), {q[0]: (q[1], q[2]) for q in best})
+        return self._listed[1]
+
+    _listed = (-1, {})
+
     @property
     def figures(self):
         seen, out = set(), []
@@ -372,6 +401,9 @@ class DocIndex:
                 next((e for e in self.equations if e[0].rstrip("abcdefg") == num.rstrip("abcdefg")), None)
             return (hit[1], hit[2]) if hit else None
         refs = [r for r in self._all("refs") if r[0] == num]
+        more = self.listed()
+        if len(more) > max(7, len({r[0] for r in self._all("refs")})) and not any(r[3] for r in refs) and str(num).isdigit():
+            return more.get(int(num))
         refs.sort(key=lambda r: (not r[3], -r[1]))
         return (refs[0][1], refs[0][2]) if refs else None
 

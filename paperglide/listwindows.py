@@ -3,11 +3,72 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
-                               QTextBrowser, QVBoxLayout)
+                               QStyledItemDelegate, QTextBrowser, QVBoxLayout)
 
+from .theme import THEMES
 from .widgets import tool_button
+
+
+class PaperRow(QStyledItemDelegate):
+    """Title, file name, and how much was heard and is ready."""
+
+    def __init__(self, win, parent):
+        super().__init__(parent)
+        self.win = win
+
+    def initStyleOption(self, o, ix):
+        super().initStyleOption(o, ix)
+        o.text = ""
+
+    def sizeHint(self, o, ix):
+        return QSize(100, 48)
+
+    def paint(self, p, o, ix):
+        super().paint(p, o, ix)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        paint_paper(p, self.win, ix.data(Qt.ItemDataRole.UserRole), QRectF(o.rect).adjusted(34, 0, -8, 0), QFont(o.font))
+        p.restore()
+
+
+def paint_paper(p, win, path, r, f):
+    from .audiowindow import numbers, paint_numbers
+    t, P = THEMES[win.set["theme"]], win.papers
+    title, name = win.names_of(path)
+    pid = win.pid_of(path)
+    f.setPixelSize(12)
+    p.setFont(f)
+    w = paint_numbers(p, 0, r.center().y(), numbers(P, pid), t, pid in P.worker.first, r.right()) if pid else 0
+    two = title and title != name
+    W = r.width() - w - 12
+    if two:
+        p.setPen(QColor(t["soft"]))
+        p.drawText(QRectF(r.x(), r.center().y() + 1, W, 18), Qt.AlignmentFlag.AlignVCenter, QFontMetrics(f).elidedText(name, Qt.TextElideMode.ElideMiddle, int(W)))
+    f.setPixelSize(13)
+    p.setFont(f)
+    p.setPen(QColor(t["ink"]))
+    p.drawText(QRectF(r.x(), r.center().y() - (18 if two else 10), W, 18 if two else 20), Qt.AlignmentFlag.AlignVCenter, QFontMetrics(f).elidedText(title or name, Qt.TextElideMode.ElideRight, int(W)))
+
+
+class RecentButton(QPushButton):
+    """A PDF on the start page."""
+
+    def __init__(self, win, path):
+        super().__init__("")
+        self.win, self.path = win, path
+        title, name = win.names_of(path)
+        self.setAccessibleName(title or name)
+        self.setToolTip(((title + "\n") if title and title != name else "") + path)
+        self.setFixedSize(500, 48)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        paint_paper(p, self.win, self.path, QRectF(self.rect()).adjusted(16, 0, -14, 0), QFont(self.font()))
 
 
 def _button(text, fn, primary=False):
@@ -41,6 +102,8 @@ class QueueDialog(QDialog):
         th = parent.set["theme"]
         self.l = QListWidget()
         self.l.setAccessibleName("Listening list")
+        self.l.setItemDelegate(PaperRow(parent, self))
+        parent.papers.changed.connect(self.l.viewport().update)
         self.l.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         for p in paths:
             self._put(p, True)

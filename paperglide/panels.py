@@ -64,6 +64,7 @@ class Contents(Panel):
     saveDoc = Signal()
     _filling = False
     _focus = None
+    heard = None                         # (document, rows) -> how much of each section was heard
 
     def __init__(self, settings):
         super().__init__("Contents", settings)
@@ -226,6 +227,12 @@ class Contents(Panel):
         self._focus = None
         self.fill()
 
+    def _share(self, it, title, page, f):
+        """How much of a section was heard stands before its page number."""
+        n = "" if f is None or f <= .004 else "\u2713" if f > .97 else "%d %%" % max(1, int(f * 100))
+        it.setText(1, "%s   %d" % (n, page + 1) if n else str(page + 1))
+        it.setToolTip(0, title + ("\nHeard" if n == "\u2713" else "\n%s heard" % n if n else ""))
+
     def fill(self):
         d = self.doc
         rows = []
@@ -233,7 +240,8 @@ class Contents(Panel):
             rows = d.contents()
         elif d and d.ready and d.toc is not None:
             rows = d.contents()
-        sig = (d.id if d else 0, tuple(rows))
+        share = self.heard(d, rows) if rows and self.heard and not self.edit else []
+        sig = (d.id if d else 0, tuple(rows), tuple(share))
         busy = bool(d and d.ready and not rows and not d.index.done)
         self.note.setText("" if rows else "Looking for headings\u2026" if busy else "No sections were found in this PDF. Click the pen above to make your own contents." if d and d.ready else "")
         if rows and self.edit:
@@ -241,6 +249,11 @@ class Contents(Panel):
                               + "Double-click a title to rename it. Select text on the page and choose Add to contents.")
         self.note.setVisible(not rows or self.edit)
         if sig == self._sig:
+            return
+        if self._sig and sig[:2] == self._sig[:2] and len(self.items) == len(rows):        # only the numbers are others
+            self._sig = sig
+            for k, q in enumerate(self.items):
+                self._share(q[2], rows[k][1], rows[k][2], share[k] if k < len(share) else None)
             return
         self._sig = sig
         self._filling = True
@@ -251,7 +264,7 @@ class Contents(Panel):
         stack = []
         for level, title, page, y in rows:
             it = QTreeWidgetItem([title, str(page + 1)])
-            it.setToolTip(0, title)
+            self._share(it, title, page, share[len(self.items)] if len(self.items) < len(share) else None)
             it.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             it.setData(0, ROLE, (page, y))
             it.setForeground(1, QColor(self.t["soft"]))
@@ -928,7 +941,7 @@ class DocDelegate(QStyledItemDelegate):
         if v is None:
             return QSize(100, 38)
         if self.compact():
-            return QSize(100, 34)
+            return QSize(100, 48 if v.name != v.title else 34)
         f = QFont(self.p.font())
         f.setBold(True)
         n = len(self._lines(v.title, self.p.tree.viewport().width() - 52, f, 3))
@@ -969,13 +982,18 @@ class DocDelegate(QStyledItemDelegate):
         page = self.p.page_of(v)
         if self.compact():
             num = str(page + 1) if v.ready else ""
-            p.drawText(r.adjusted(13, 0, -44, 0), Qt.AlignmentFlag.AlignVCenter,
+            name = v.name if v.name != v.title else ""
+            p.drawText(QRectF(r.x() + 13, r.y() + (4 if name else 0), r.width() - 57, 18 if name else r.height()), Qt.AlignmentFlag.AlignVCenter,
                        QFontMetrics(f).elidedText(("\u2022 " if v.dirty else "") + v.title, Qt.TextElideMode.ElideRight, int(r.width() - 58)))
+            f.setBold(False)
+            f.setPixelSize(12)
+            p.setFont(f)
+            w = self.p.numbers(p, v, 0, r.y() + (31 if name else r.height() / 2), t, r.right() - (4 if name else 34))
+            p.setPen(QColor(t["soft"]))
+            if name:
+                p.drawText(QRectF(r.x() + 13, r.y() + 22, r.width() - w - 26, 18), Qt.AlignmentFlag.AlignVCenter, QFontMetrics(f).elidedText(name, Qt.TextElideMode.ElideMiddle, int(r.width() - w - 28)))
             if not hov:
-                f.setBold(False)
-                p.setFont(f)
-                p.setPen(QColor(t["soft"]))
-                p.drawText(r.adjusted(0, 0, -12, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, num)
+                p.drawText(QRectF(r.x(), r.y() + (4 if name else 0), r.width() - 12, 18 if name else r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, num)
         else:
             y = r.y() + 9
             lh = QFontMetrics(f).lineSpacing()
@@ -996,7 +1014,11 @@ class DocDelegate(QStyledItemDelegate):
                 p.setBrush(QColor(t["accent"]))
                 p.drawRoundedRect(QRectF(r.x() + 13, y + 6, max(4, 70 * (page + 1) / max(1, v.n)), 4), 2, 2)
                 p.setPen(QColor(t["soft"]))
-                p.drawText(QRectF(r.x() + 92, y - 1, 150, 17), Qt.AlignmentFlag.AlignVCenter, "Page %d of %d" % (page + 1, v.n))
+                text = "Page %d of %d" % (page + 1, v.n)
+                x = r.x() + 92
+                w = p.fontMetrics().horizontalAdvance(text)
+                p.drawText(QRectF(x, y - 1, 150, 17), Qt.AlignmentFlag.AlignVCenter, text)
+                self.p.numbers(p, v, x + w + 12, y + 8, t)
         if hov or (cur and not self.compact()):
             p.drawPixmap(QPointF(r.right() - 27, r.y() + (9 if not self.compact() else r.height() / 2 - 8)), icons.pixmap("x", t["soft"], 16))
         p.restore()
@@ -1009,6 +1031,19 @@ class SideTabs(Panel):
     menuFor = Signal(object, object)
     groupMenu = Signal(str, object)
     openPdf = Signal()
+    papers = None                        # papers.Papers
+
+    def numbers(self, p, d, x, y, t, right=None):
+        """How much was heard and is ready, as two small signs."""
+        from .audiowindow import numbers, paint_numbers
+        P = self.papers
+        pid = P.pid(d) if P else None
+        return paint_numbers(p, x, y, numbers(P, pid), t, pid in P.worker.first, right) if pid else 0
+
+    def tip(self, d):
+        from .audiowindow import numbers
+        P = self.papers
+        return "\n".join([d.title, d.path] + [q[2] for q in (numbers(P, P.pid(d)) if P else ())])
 
     def __init__(self, settings):
         super().__init__("Open PDFs", settings, "side")
@@ -1065,13 +1100,16 @@ class SideTabs(Panel):
             for d in ds:
                 it = QTreeWidgetItem()
                 it.setData(0, ROLE, d)
-                it.setToolTip(0, d.title + "\n" + d.path)
+                it.setToolTip(0, self.tip(d))
                 it.setData(0, Qt.ItemDataRole.AccessibleTextRole, d.title)
                 self.tree.addTopLevelItem(it)
                 self.items[d.id] = it
         self.tree.verticalScrollBar().setValue(y)
 
     def refresh(self):
+        for d in self.docs:
+            if d.id in self.items:
+                self.items[d.id].setToolTip(0, self.tip(d))
         self.tree.scheduleDelayedItemsLayout()
         self.tree.viewport().update()
 

@@ -18,6 +18,8 @@ class Google:
         self.offline = self.full = self.broken = self.revoked = False
         self.allow = True                    # the user has already said yes
         self.skew = 0
+        self.mail = "old@example.com"
+        self.puts = {}                       # uploads of sound files that were announced
         self.late = set()                    # files that the list does not show yet
         self.lock = threading.Lock()
 
@@ -28,16 +30,23 @@ class Google:
                 return dict(status=0, body="", date="")
             code, body = self._do(q)
             self.log.append((q["headers"].get("X-HTTP-Method-Override") or q["method"], urlsplit(q["url"]).path, code))
-            return dict(status=code, body=body if isinstance(body, str) else json.dumps(body), date=email.utils.formatdate(time.time() + self.skew, usegmt=True))
+            loc, self.loc = self.loc, ""
+            return dict(status=code, location=loc, body=body if isinstance(body, (str, bytes)) else json.dumps(body), date=email.utils.formatdate(time.time() + self.skew, usegmt=True))
+
+    loc = ""
+
+    @property
+    def sounds(self):
+        return {i: f for i, f in self.files.items() if isinstance(f["body"], bytes)}
 
     def about(self, i):
         f = self.files[i]
         r = dict(id=i, name=f["name"], createdTime=f["t"], mimeType="application/vnd.google-apps.folder" if f.get("folder") else "application/json", trashed=bool(f.get("trash") or self.files.get(f.get("parent"), {}).get("trash")))
-        return r if f.get("folder") else dict(r, size=str(len(f["body"].encode())), md5Checksum=hashlib.md5(f["body"].encode()).hexdigest())
+        return r if f.get("folder") else dict(r, size=str(len(_raw(f["body"]))), md5Checksum=hashlib.md5(_raw(f["body"])).hexdigest())
 
     @property
     def devices(self):
-        return {i: f for i, f in self.files.items() if not f.get("folder") and not self.about(i)["trashed"]}
+        return {i: f for i, f in self.files.items() if not f.get("folder") and not isinstance(f["body"], bytes) and not self.about(i)["trashed"]}
 
     def token(self):
         self.n += 1
@@ -80,6 +89,24 @@ class Google:
             return 401, dict(error=dict(code=401, errors=[dict(reason="authError")]))
         m = re.search(r"/files/([\w-]+)", u.path)
         a = parse_qs(u.query)
+        if u.path == "/drive/v3/about":
+            return 200, dict(user=dict(emailAddress=self.mail))
+        if u.path.startswith("/put/"):
+            d = self.puts.pop(u.path[5:])
+            assert method == "PUT" and isinstance(q["body"], bytes)
+            if self.full:
+                return 403, dict(error=dict(code=403, errors=[dict(reason="storageQuotaExceeded")]))
+            self.n += 1
+            i = "sound%05d" % self.n
+            self.files[i] = dict(name=d["name"], body=q["body"], t="%012d" % self.n, parent=d["parents"][0])
+            return 200, self.about(i)
+        if a.get("uploadType") == ["resumable"]:
+            d = json.loads(q["body"])
+            assert self.files[d["parents"][0]]["folder"]
+            self.n += 1
+            self.puts["p%d" % self.n] = d
+            self.loc = "https://www.googleapis.com/put/p%d" % self.n
+            return 200, ""
         if method == "GET" and not m:
             assert a["q"] == ["trashed=false"]
             return 200, dict(files=[self.about(i) for i, f in self.files.items() if i not in self.late and not self.about(i)["trashed"]])
@@ -112,3 +139,7 @@ class Google:
             self.files[i] = dict(name=head["name"], body=b, t="%012d" % self.n, parent=head["parents"][0])
         json.loads(b)
         return 200, dict(id=i, md5Checksum=hashlib.md5(b.encode()).hexdigest())
+
+
+def _raw(b):
+    return b if isinstance(b, bytes) else b.encode()

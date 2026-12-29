@@ -14,6 +14,8 @@ DEFAULTS = {
     "read": {"citations": True, "abbreviations": True, "equations": "smart", "captions": "full", "references": False, "formulas": True},
     "check_updates": False, "last_check": 0, "skip_version": "", "markup": "underline", "shape": "rect",
     "snap": "text", "sash": 0.5, "figdpi": 600, "libraries": [], "listened": {}, "queue": [], "queue_quick": False, "version": "",
+    "auto_prepare": False, "auto_battery": False, "auto_limit": 50, "keep_sound": 1000, "prepare_first": [], "prepare_order": [], "prepare_now": "", "show_heard": True,
+    "audio_sync": "off", "audio_drive": 1000, "print": {}, "curves": [],
 }
 
 

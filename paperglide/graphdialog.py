@@ -247,8 +247,9 @@ class GraphDialog(QDialog):
              ("Y1", "Click a known point on the y axis"), ("Y2", "Click a second known point on the y axis")]
     _words = Signal(object)
 
-    def __init__(self, parent, img: QImage, theme, last_dir="", words=(), can_ocr=False):
+    def __init__(self, parent, img: QImage, theme, last_dir="", words=(), can_ocr=False, paper="", as_field=None):
         super().__init__(parent)
+        self.paper, self.as_field = paper, as_field                  # as_field(words): shows the picture as a plot of colors
         self.setWindowTitle("Read a graph")
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         self.resize(1180, 760)
@@ -315,6 +316,11 @@ class GraphDialog(QDialog):
             row.addWidget(b)
             self.tb[k] = b
         row.addStretch()
+        self.b_field = QPushButton("The colors are values")
+        self.b_field.setToolTip("Contour plots and heat maps with a color bar")
+        self.b_field.clicked.connect(lambda: (self.close(), self.as_field(self.words)))
+        self.b_field.setVisible(self.as_field is not None)
+        row.addWidget(self.b_field)
         for n, ic, tip, f in (("undo", "undo", "Undo (Ctrl+Z)", self.undo), ("redo", "redo", "Redo (Ctrl+Y)", self.redo), ("out", "minus", "Zoom out", lambda: self.cv.zoom(self.cv.k / 1.25)),
                               ("in", "plus", "Zoom in", lambda: self.cv.zoom(self.cv.k * 1.25))):
             b = tool_button(ic, tip, theme, size=38)
@@ -379,6 +385,17 @@ class GraphDialog(QDialog):
         r.addLayout(row)
         self.info = QLabel(objectName="soft", wordWrap=True)
         r.addWidget(self.info)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.b_fit = QPushButton("Fit peaks\u2026")
+        self.b_fit.setToolTip("Position, height, width and area of the peaks of this curve")
+        self.b_fit.clicked.connect(self._fit_peaks)
+        self.b_keep = QPushButton("Keep to compare")
+        self.b_keep.setToolTip("Keeps this curve. Curves of different papers meet in Tools \u203a Compare Curves.")
+        self.b_keep.clicked.connect(self._keep_curve)
+        row.addWidget(self.b_fit)
+        row.addWidget(self.b_keep)
+        r.addLayout(row)
         self.t = QTableWidget(0, 2)
         self.t.setAccessibleName("Data points")
         self.t.setHorizontalHeaderLabels(["x", "y"])
@@ -584,6 +601,18 @@ class GraphDialog(QDialog):
             self.curves[i]["name"] = t
             self._refresh()
 
+    def _fit_peaks(self):
+        from .plots import FitDialog
+        c = self.cv.curve()
+        self._fd = FitDialog(self, self.parent(), c["name"], self.data(), self.xtitle or "x", self.ytitle or "y")
+        self._fd.show()
+
+    def _keep_curve(self):
+        from .plots import keep_curve
+        c = self.cv.curve()
+        if keep_curve(self.parent(), self, c["name"], self.paper, self.data(), self.x.scale, self.y.scale, c["kind"] == "points", self.xtitle, self.ytitle):
+            self._say("Kept. See Tools \u203a Compare Curves.")
+
     def _touched(self):
         self._refresh()
 
@@ -655,6 +684,8 @@ class GraphDialog(QDialog):
         some = ready and any(c["points"] for c in self.curves)
         for b in (self.b_x, self.b_c, self.b_copy):
             b.setEnabled(some)
+        self.b_fit.setEnabled(ready and len(d) > 7)
+        self.b_keep.setEnabled(ready and bool(d))
         self.tb["undo"].setEnabled(bool(self._undo))
         self.tb["redo"].setEnabled(bool(self._redo))
         self.cv.update()

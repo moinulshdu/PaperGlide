@@ -36,11 +36,11 @@ def id3(title, artist, chapters, total):
 class Job:
     """Makes the file in the background. progress(done, total, seconds) and finished(error) come from other threads."""
 
-    def __init__(self, doc, pages, path, voice, speed, options, own, progress, finished, quick=False):
+    def __init__(self, doc, pages, path, voice, speed, options, own, progress, finished, quick=False, kept=None):
         self.doc, self.pages, self.path = doc, list(pages), path
         self.voice, self.speed, self.options, self.own = voice, speed, options, own
         self.progress, self.finished, self.quick = progress, finished, quick
-        self.cancelled = False
+        self.cancelled, self.kept = False, kept                  # kept: (store, paper), what was prepared needs not be made again
         self.thread = threading.Thread(target=self._run, name="audio file", daemon=True)
         self.thread.start()
 
@@ -95,7 +95,7 @@ class Job:
                     return
                 if it["kind"] == "head" or not chapters:
                     chapters.append((it["say"].replace("\u2063", "").rstrip(".")[:80] if it["kind"] == "head" else d.title[:80], at))
-                a = np.concatenate([speech._voice.make(it["say"], self.voice, self.speed), np.zeros(int(V.RATE * it["pause"] / self.speed), np.float32)])
+                a = np.concatenate([speech._voice.sentence(it["say"], self.voice, .94 if it["kind"] == "head" else 1.0, self.speed, self.kept), np.zeros(int(V.RATE * it["pause"] / self.speed), np.float32)])
                 out.write(np.clip(a * .95, -1, 1))
                 at += len(a) / V.RATE
                 done += len(it["say"])

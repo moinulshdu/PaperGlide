@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
 from . import APP_NAME, __version__, analysis, dialogs, export, icons, ocr, paint, saver, textlayout
 from . import engine as E
 from .model import Document, ImageCache
+from .papers import Papers, places_of
 from .panels import KIND, Contents, Figures, Notes, Search, SideTabs, Snapshot, Thumbs
 from .settings import Settings, folder
 from .theme import THEMES, sheet
@@ -83,6 +84,17 @@ class Window(QMainWindow):
         self._save_later.timeout.connect(self.save_state)
         self.say = self.toast.say
         from .syncing import Syncing
+        self.reader = None
+        self.papers = Papers(self)
+        self.side.papers = self.papers
+        self.panels["contents"].heard = self._sections_heard
+        self._section_at = {}
+        self._fresh_t = QTimer(self, singleShot=True, interval=700)
+        self._fresh_t.timeout.connect(self._show_papers)
+        self.papers.changed.connect(self._paper_changed)
+        self.papers.worker.state.connect(lambda: self._paper_changed(None))
+        self.papers.known.connect(self._paper_known)
+        self._show_ears()
         self.sync = Syncing(self)
         self.sync.changed.connect(self._sync_state)
         self._sync_state()
@@ -240,6 +252,8 @@ class Window(QMainWindow):
             v.openLink.connect(self.open_link)
             v.jumpOther.connect(self._jump_other)
             v.scrolledBy.connect(lambda d, k=q.k: self._linked(k, d))
+            v.cited.connect(lambda refs, at, v=v: self.show_references(v, refs, at))
+            v.goOn.connect(self.go_on_listening)
             v.toolDone.connect(lambda: self.set_tool("select"))
             v.message.connect(lambda m: self.toast.say(m))
             v.verticalScrollBar().valueChanged.connect(lambda _v, k=q.k: self._moved(k))
@@ -326,8 +340,8 @@ class Window(QMainWindow):
         if rec:
             self.recent_box.addWidget(QLabel("Recent", objectName="soft", alignment=Qt.AlignmentFlag.AlignCenter))
         for p in rec:
-            b = QPushButton(os.path.basename(p), toolTip=p)
-            b.setMaximumWidth(460)
+            from .listwindows import RecentButton
+            b = RecentButton(self, p)
             b.clicked.connect(lambda _=False, p=p: self.open_files([p]))
             self.recent_box.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
 
@@ -440,6 +454,8 @@ class Window(QMainWindow):
         for k, n, key in (("none", "One View", "Ctrl+1"), ("v", "Vertical Split", "Ctrl+2"), ("h", "Horizontal Split", "Ctrl+3")):
             act(w, n, lambda k=k: self.set_split(k), key)
         w.addSeparator()
+        act(w, "Show What You Have Heard", lambda on: (self.set.__setitem__("show_heard", on), self._show_ears(), self._show_papers()), None, bool(self.set["show_heard"]), "ears")
+        w.addSeparator()
         act(w, "Zoom In", lambda: v().set_zoom(v().zoom * 1.15), ["Ctrl++", "Ctrl+="])
         act(w, "Zoom Out", lambda: v().set_zoom(v().zoom / 1.15), "Ctrl+-")
         act(w, "Fit Width", lambda: v().set_fit("width"), "Ctrl+0")
@@ -470,9 +486,11 @@ class Window(QMainWindow):
         sub = t.addMenu("Measure")
         act(sub, "Set Scale from a Scale Bar", lambda: self.set_tool("scale"))
         act(sub, "Measure a Distance", lambda: self.set_tool("measure"), "Ctrl+M" if not MAC else "Ctrl+Shift+M")
+        act(sub, "Particle Sizes\u2026", self.show_sizes)
         act(sub, "Copy Measurements", self.copy_measures)
         act(sub, "Clear Measurements", self.clear_measures)
         act(t, "Read a Graph", lambda: self.set_tool("graph"))
+        act(t, "Compare Curves\u2026", self.compare_curves)
         act(t, "Copy a Table", lambda: self.set_tool("table"))
         act(t, "Copy Citation (BibTeX)\u2026", self.cite)
         act(t, "Compare Two Versions\u2026", self.compare_pdfs)
@@ -482,6 +500,7 @@ class Window(QMainWindow):
         act(t, "Read Aloud", self.read_aloud, "Ctrl+Shift+R")
         act(t, "Quick Listen", self.quick_listen)
         act(t, "Listening List\u2026", self.listening_list)
+        act(t, "Saved Audio\u2026", self.audio_window)
         act(t, "Highlight What You Just Heard", self.mark_heard, "Ctrl+Shift+H")
         act(t, "Save as Audio\u2026", self.save_audio)
         act(t, "Word Libraries\u2026", self.libraries)
@@ -514,11 +533,13 @@ class Window(QMainWindow):
 
     def _tools_menu(self, t, sub):
         m = QMenu(self)
-        for a in t.actions()[:5]:
-            m.addAction(a)
-        m.addSeparator()
-        for a in t.actions()[5:8]:
-            m.addAction(a)
+        by = {a.text().rstrip("\u2026"): a for a in t.actions()}
+        for l in (("Measure", "Read a Graph", "Compare Curves", "Copy a Table"), ("Copy Citation (BibTeX)", "Compare Two Versions"), ("Read Aloud", "Quick Listen", "Listening List", "Saved Audio")):
+            if m.actions():
+                m.addSeparator()
+            for n in l:
+                if n in by:
+                    m.addAction(by[n])
         return m
 
     def keyPressEvent(self, e):
@@ -852,6 +873,7 @@ class Window(QMainWindow):
                 self._offer_recovery(d, r)
         else:
             d.first_page()
+        self.papers.know(d)
         self.side.refresh()
 
     def _failed(self, d, msg):
@@ -912,6 +934,8 @@ class Window(QMainWindow):
             self.panels["contents"].set_document(d)
             self.panels["figures"].set_document(d)
         d.start_index()
+        self._section_at.pop(d.id, None)
+        self.papers.pages_changed(d)
 
     def _indexed(self, d):
         if d is self.doc:
@@ -989,6 +1013,8 @@ class Window(QMainWindow):
         d.close()
         self._docs_changed()
         self._doc_shown()
+        self.papers.closed(d)
+        self.papers.worker.poke()
         d.deleteLater()
         return True
 
@@ -1140,6 +1166,9 @@ class Window(QMainWindow):
             self.reader.stop()
         if self._ocr:
             self._ocr.cancel()
+        self.papers.worker.close()
+        self.papers.save()
+        self.papers.store.flush()
         if self.sync.on:
             self.hide()
             self.sync.close()
@@ -1309,7 +1338,7 @@ class Window(QMainWindow):
         elif k in ("scale", "measure"):
             modes([("scale", "ruler", "Set the scale from a scale bar"), ("measure", "line", "Measure a distance")], self.set_tool)
             note("Draw a line along the scale bar. Hold Shift for a straight line." if k == "scale" else self._measure_note())
-            for n, fn in (("Copy results", self.copy_measures), ("Clear", self.clear_measures)):
+            for n, fn in (("Sizes\u2026", self.show_sizes), ("Copy results", self.copy_measures), ("Clear", self.clear_measures)):
                 b = QPushButton(n)
                 b.clicked.connect(fn)
                 self.opt.addWidget(b)
@@ -1593,15 +1622,57 @@ class Window(QMainWindow):
         r = tuple(float(v) for v in r)
 
         def job(e, j):
-            return e.render(d.id, page, k, r, annots=False), graphread.words_from_page(e.text(d.id, page), r, k)
+            im, words = e.render(d.id, page, k, r, annots=False), graphread.words_from_page(e.text(d.id, page), r, k)
+            from . import colorfield
+            try:
+                f = colorfield.field(_pixels(im), words)
+            except Exception:                                        # then it is read as curves
+                f = None
+            return im, words, f
 
         def got(j):
             if j.error or j.result is None:
                 return self.toast.say("The graph could not be read.")
-            self.graph = graphdialog.GraphDialog(self, j.result[0], self.set["theme"], self._dir(), j.result[1], ocr.available())
+            im, words, f = j.result
             self.set_tool("select")
-            self.graph.open()
+
+            def curves():
+                self.graph = graphdialog.GraphDialog(self, im, self.set["theme"], self._dir(), words, ocr.available(), d.name, lambda w: colors(w, None))
+                self.graph.open()
+
+            def colors(words, f):
+                from . import colorfield
+                from .plots import FieldDialog
+                a = _pixels(im)
+                f = f or colorfield.field(a, words)
+                self.graph = FieldDialog(self, im, a, words, f, d.name, curves)
+                self.graph.open()
+            colors(words, f) if f and f["x"].ready and f["y"].ready else curves() if not f else self._color_words(im, words, f, colors)
         self.eng.submit(job, E.P_VISIBLE, got)
+
+    def _color_words(self, im, words, f, show):
+        """The numbers are part of the picture: they are recognized first."""
+        if not ocr.available() or len(words) > 3:
+            return show(words, f)
+        self.toast.say("Recognizing the numbers\u2026")
+        self.eng.submit(lambda e, j: ocr.words_in(_pixels(im)), E.P_VISIBLE, lambda j: show(j.result or words, None if j.result else f))
+
+    def compare_curves(self):
+        from .plots import CompareWindow
+        if not self.set["curves"]:
+            return self._message("No curves are kept yet.", "Open a graph with Tools \u203a Read a Graph and click \u201cKeep to compare\u201d. Curves from different papers can then be shown together here.")
+        self._cw = CompareWindow(self)
+        self._cw.show()
+
+    def show_sizes(self):
+        """A histogram of what was measured."""
+        from .plots import SizesWindow
+        v = self._values() if self.doc else []
+        same = [x[1] for x in v if x[2] == v[-1][2]] if v else []
+        if len(same) < 2:
+            return self.toast.say("Measure at least two particles first (Tools \u203a Measure).")
+        self._sw = SizesWindow(self, self.doc.name, same, v[-1][2])
+        self._sw.show()
 
     # ---------------------------------------------------------------- measuring
     def _line(self, tool, page, a, b):
@@ -1760,6 +1831,21 @@ class Window(QMainWindow):
         if d.group:
             g.addAction("Remove from \u201c%s\u201d" % d.group, lambda: self.set_group([d], ""))
         m.addSeparator()
+        pid = self.papers.pid(d)
+        if pid:
+            P, W = self.papers, self.papers.worker
+            if not P.whole(pid):
+                m.addAction("Do Not Prepare Audio First" if pid in W.first else "Prepare Audio First", lambda: self.prepare_first(pid, pid not in W.first))
+            if self.sync.on and self.set["audio_sync"] == "chosen":
+                a = m.addAction("Send Audio to My Devices")
+                a.setCheckable(True)
+                a.setChecked(bool(P.recs[pid].get("send")))
+                a.toggled.connect(lambda on: self.send_audio(pid, on))
+            if P.heard_share(pid):
+                m.addAction("Mark as Not Heard", lambda: self.mark_unheard(pid))
+            if P.store.names(pid):
+                m.addAction("Delete Saved Audio", lambda: self.forget_audio(pid))
+            m.addSeparator()
         m.addAction("Copy File Path", lambda: QGuiApplication.clipboard().setText(d.path))
         m.addAction("Show File in Folder", lambda: self.reveal(d))
         m.addSeparator()
@@ -1843,7 +1929,8 @@ class Window(QMainWindow):
     def _recent_menu(self):
         self.m_recent.clear()
         for p in [p for p in self.set["recent"] if os.path.exists(p)][:15]:
-            self.m_recent.addAction(os.path.basename(p), lambda p=p: self.open_files([p]))
+            title, name = self.names_of(p)
+            self.m_recent.addAction((name if not title or title == name else "%s  \u2013  %s" % (name[:50], title[:70])).replace("&", "&&"), lambda p=p: self.open_files([p]))
         self.m_recent.addSeparator()
         self.m_recent.addAction("Clear List", lambda: self.set.__setitem__("recent", []))
 
@@ -2341,6 +2428,9 @@ class Window(QMainWindow):
         if far is not None:                                              # you went on listening on another device
             at, where = ([far[0], far[1], ""], " on \u201c%s\u201d" % far[2]) if far else (None, "")
         self.reader = r = Reader(self.view, self.set, self.words())
+        r.papers = self.papers
+        r.played.connect(lambda it, d=self.doc: self.papers.played(d, it))
+        self.papers.worker.count(self.papers.pid(self.doc))
         r.message.connect(lambda m: self.toast.say(m, 5000))
         r.marked.connect(self.toast.say)
         r.figure.connect(self._figure_card)
@@ -2358,6 +2448,155 @@ class Window(QMainWindow):
         r.start(page, char, quick)
 
     _go_on_listening = False
+
+    # ================================================================ what was heard, and the saved audio
+    def pid_of(self, path):
+        q = os.path.normcase(path)
+        return next((k for k, r in self.papers.recs.items() if os.path.normcase(r.get("path", "")) == q), None)
+
+    def names_of(self, path):
+        """(title, file name) of a PDF that was open once"""
+        r = self.papers.recs.get(self.pid_of(path) or "", {})
+        return r.get("title", ""), os.path.splitext(os.path.basename(path))[0]
+
+    def _show_ears(self):
+        on = bool(self.set["show_heard"])
+        for q in self.pane:
+            q.view.ears = self.papers.spans if on else None
+            q.view.stopped = self._stopped
+            q.view.viewport().update()
+
+    def _stopped(self, d):
+        r = self.reader
+        at = self.set["listened"].get(d.path)
+        if not at or r is not None and r.on and r.doc is d:
+            return None
+        return at[0], at[1]
+
+    def go_on_listening(self):
+        self._go_on_listening = True
+        self.read_aloud()
+
+    def _paper_known(self, d):
+        self.sync.take_ears(d)
+        pid = self.papers.pid(d)
+        if self.papers.heard_share(pid) or self.papers.recs[pid].get("send"):
+            self.papers.worker.count(pid)
+
+    def _paper_changed(self, pid):
+        if self.doc is not None and self.papers.pid(self.doc) == pid:
+            for q in self.pane:
+                q.view.viewport().update()
+        if not self._fresh_t.isActive():
+            self._fresh_t.start()
+
+    def _show_papers(self):
+        self.side.refresh()
+        c = self.panels["contents"]
+        if c.isVisibleTo(self) and not c.edit:
+            c.fill()
+
+    def _sections_heard(self, d, rows):
+        """How much of each section of the contents was heard."""
+        pid = self.papers.pid(d)
+        if not pid or not self.set["show_heard"] or not self.papers.heard_of(pid)["p"]:
+            return []
+        key = tuple(rows)
+        at = self._section_at.get(d.id)
+        if at is None or at[0] != key:
+            self._section_at[d.id] = (key, None)
+
+            def got(j):
+                if j.result and self._section_at.get(d.id, (None,))[0] == key:
+                    self._section_at[d.id] = (key, j.result)
+                    self._paper_changed(pid)
+            self.eng.submit(lambda e, j: places_of(e, d.id, key), E.P_INDEX, got)
+            return []
+        return self.papers.by_section(pid, at[1]) if at[1] else []
+
+    def mark_unheard(self, pid, ask=True):
+        if ask:
+            m = QMessageBox(self)
+            m.setWindowTitle(APP_NAME)
+            m.setText("Mark this paper as not heard?")
+            m.setInformativeText("The lines beside the text and the percentage go away%s." % (", also on your other devices" if self.sync.on else ""))
+            a = m.addButton("Mark as not heard", QMessageBox.ButtonRole.AcceptRole)
+            m.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            m.exec()
+            if m.clickedButton() is not a:
+                return
+        self.set["listened"].pop(self.papers.recs.get(pid, {}).get("path", ""), None)
+        self.papers.unhear(pid)
+        self.sync.push_ears(pid)
+
+    def prepare_first(self, pid, on=True):
+        from . import voice
+        if on and not voice.available():
+            if voice.can_run() and not getattr(sys, "frozen", False):
+                return self._fetch_voice(lambda: self.prepare_first(pid))
+            return self.toast.say("Preparing audio needs the natural voice.")
+        self.papers.worker.prepare_first(pid, on)
+        self.toast.say("The audio of this paper is prepared now. The orange arrow shows how much is ready." if on else "This paper waits for its turn again.", 5000)
+
+    def send_audio(self, pid, on):
+        self.papers.recs[pid]["send"] = bool(on)
+        self.papers.soon()
+        if on and not self.papers.whole(pid):
+            self.prepare_first(pid)
+        elif on:
+            self.sync.soon(500)
+
+    def forget_audio(self, pid):
+        """Deletes the sound of a paper here, and in Google Drive when you say so."""
+        P = self.papers
+        r = P.recs.get(pid, {})
+        if self.sync.on and self.set["audio_sync"] != "off" and P.ready(pid) > .98 and (r.get("send") or self.set["audio_sync"] == "all"):
+            m = QMessageBox(self)
+            m.setWindowTitle("Saved audio")
+            m.setText("Delete the audio in Google Drive too?")
+            m.setInformativeText("Your other devices keep what they have already.")
+            a = m.addButton("Here and in Google Drive", QMessageBox.ButtonRole.DestructiveRole)
+            b = m.addButton("Only here", QMessageBox.ButtonRole.AcceptRole)
+            m.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            m.exec()
+            if m.clickedButton() is a:
+                self.sync.drop.add(self.sync.s._paper(r["sk"]))
+                self.sync.soon(500)
+            elif m.clickedButton() is not b:
+                return
+        r["noauto"] = True                                       # it is not made again by itself
+        r.pop("send", None)
+        if pid in P.worker.first:
+            P.worker.first.remove(pid)
+        P.store.forget(pid)
+        P.soon()
+        P.worker.look()
+        P.changed.emit(pid)
+
+    def audio_window(self):
+        from . import voice
+        from .audiowindow import AudioWindow
+        if not voice.available() and voice.can_run() and not getattr(sys, "frozen", False):
+            return self._fetch_voice(self.audio_window)
+        g = getattr(self, "_audiow", None)
+        if g is None or not g.isVisible():
+            self._audiow = g = AudioWindow(self)
+            g.show()
+        g.raise_()
+        g.activateWindow()
+        return g
+
+    def show_references(self, v, refs, at):
+        """A small card with the references of a citation; the page stays where it is."""
+        from .citecard import CiteCard, look_up
+        d = v.doc
+
+        def got(j):
+            if j.error or not j.result or v.doc is not d:
+                return v.show_rect(refs[0][1], refs[0][2])
+            self._card_refs = g = CiteCard(self, v, j.result, at)
+            g.show()
+        self.eng.submit(lambda e, j: look_up(e, d.id, refs[:20]), E.P_VISIBLE, got)
 
     def _heard_some(self, d):
         """Now and then while it reads, so that the phone can go on even when this computer is switched off."""
@@ -2850,7 +3089,8 @@ class Window(QMainWindow):
             def progress(k, n, sec):
                 left = (time.time() - t0) / max(1, k) * (n - k)
                 say(k, n, "%d min %02d s of audio made. About %s left." % (sec // 60, sec % 60, "%d min" % round(left / 60) if left > 90 else "%d s" % max(1, left)))
-            j = Job(d, pages, path, self.set["voice"], self.set["voice_speed"], dict(self.set["read"]), self.words(), progress, lambda e: (res.append(e), end.set()), quick)
+            j = Job(d, pages, path, self.set["voice"], self.set["voice_speed"], dict(self.set["read"]), self.words(), progress, lambda e: (res.append(e), end.set()), quick,
+                    (self.papers.store, self.papers.pid(d)) if self.papers.pid(d) else None)
             while not end.wait(.2):
                 if stop():
                     j.cancelled = True
@@ -2971,56 +3211,10 @@ class Window(QMainWindow):
         d = self.doc
         if not d or not d.ready:
             return
-        from PySide6.QtPrintSupport import QPrintDialog, QPrinter
-        pr = QPrinter(QPrinter.PrinterMode.HighResolution)
-        pr.setDocName(d.name)
-        pr.setFromTo(1, d.n)
-        g = QPrintDialog(pr, self)
-        g.setOption(QPrintDialog.PrintDialogOption.PrintPageRange, True)
-        g.setOption(QPrintDialog.PrintDialogOption.PrintCurrentPage, True)
-        g.setMinMax(1, d.n)
-        if g.exec():
-            r = g.printRange()
-            if r == QPrintDialog.PrintRange.PageRange:
-                pages = range(max(1, g.fromPage()) - 1, min(d.n, g.toPage()))
-            elif r == QPrintDialog.PrintRange.CurrentPage:
-                pages = [self.view.current()]
-            else:
-                pages = range(d.n)
-            self.print_pages(pr, d, list(pages))
-
-    def print_pages(self, pr, d, pages):
+        from .printwindow import PrintWindow
         self._commit()
-        p = QPainter()
-        if not p.begin(pr):
-            return self._message("The printer could not be used.")
-        g = QProgressDialog("Printing\u2026", "Stop", 0, len(pages), self)
-        g.setMinimumDuration(400)
-        for k, i in enumerate(pages):
-            g.setValue(k)
-            QApplication.processEvents()
-            if g.wasCanceled():
-                break
-            if k:
-                pr.newPage()
-            area = QRectF(pr.pageLayout().paintRectPixels(pr.resolution()))
-            w, h = map(float, d.sizes[i])
-            turn = (w > h) != (area.width() > area.height())
-            aw, ah = (area.height(), area.width()) if turn else (area.width(), area.height())
-            s = min(aw / w, ah / h)
-            im = self.eng.call(lambda e, j: e.render(d.id, i, min(s, 300 / 72)), 120)
-            p.save()
-            if turn:
-                p.translate(area.width(), 0)
-                p.rotate(90)
-            x, y = (aw - w * s) / 2, (ah - h * s) / 2
-            p.drawImage(QRectF(x, y, w * s, h * s), im)
-            for a in d.on_page(i):
-                paint.draw(p, a, x, y, s)
-            p.restore()
-        p.end()
-        g.setValue(len(pages))
-        g.deleteLater()
+        self._printw = PrintWindow(self, d)
+        self._printw.open()
 
     def dragEnterEvent(self, e):
         if any(u.toLocalFile().lower().endswith((".pdf", ".pgwords")) for u in e.mimeData().urls()):
@@ -3083,6 +3277,12 @@ class _CountJob(E.Job):
     def __init__(self, fn, count):
         super().__init__(fn)
         self.count = count
+
+
+def _pixels(im):
+    import numpy as np
+    im = im.convertToFormat(QImage.Format.Format_RGB888)
+    return np.frombuffer(im.constBits(), np.uint8).reshape(im.height(), im.bytesPerLine())[:, :im.width() * 3].reshape(im.height(), im.width(), 3).copy()
 
 
 def asset(name):

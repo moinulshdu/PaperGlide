@@ -33,18 +33,26 @@ def text(parent, url, done, timeout=15000):
 
 
 def ask(parent, q, done, timeout=30000):
-    """Sends a request of sync.Sync; done(dict(status, body, date)) in the window's thread. status 0: no connection."""
+    """Sends a request of sync.Sync; done(dict(status, body, date, location)) in the window's thread. status 0: no connection.
+
+    raw: the answer is a file (bytes). body may be bytes too."""
+    raw = bool(q.get("raw"))
+    if raw or isinstance(q["body"], bytes):
+        timeout = max(timeout, 90000)                          # without any progress
     net = QNetworkAccessManager(parent)
     r = _request(q["url"])
     r.setTransferTimeout(timeout)
     r.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)      # the key goes to Google only
     for k, v in q["headers"].items():
         r.setRawHeader(k.encode(), v.encode())
-    rep = net.sendCustomRequest(r, q["method"].encode(), (q["body"] or "").encode("utf-8"))
+    rep = net.sendCustomRequest(r, q["method"].encode(), q["body"] if isinstance(q["body"], bytes) else (q["body"] or "").encode("utf-8"))
 
     def fin():
         code = rep.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
-        a = dict(status=int(code or 0), body=bytes(rep.readAll()).decode("utf-8", "replace"), date=bytes(rep.rawHeader("Date")).decode("latin-1"))
+        b = bytes(rep.readAll())
+        ok = rep.error() == QNetworkReply.NetworkError.NoError
+        a = dict(status=int(code or 0) if ok or int(code or 0) >= 300 else 0, body=b if raw and code == 200 else b.decode("utf-8", "replace"), date=bytes(rep.rawHeader("Date")).decode("latin-1"),
+                 location=bytes(rep.rawHeader("Location")).decode("latin-1"))
         rep.deleteLater()
         net.deleteLater()
         done(a)

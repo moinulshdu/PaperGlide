@@ -83,6 +83,7 @@ def save_key(d):
 
 class Syncing(QObject):
     changed = Signal()               # the status is another one
+    closed = False
     code = Signal(str, str)          # sign-in: what to type, and where
 
     def __init__(self, win):
@@ -107,6 +108,9 @@ class Syncing(QObject):
         self.move.timeout.connect(self.note_place)
         self._base_libs = None
         self.dirty_file = False
+        self.sound = False                                     # sound files are on their way
+        self.drop, self.old = set(), None                      # papers whose sound is deleted in Google Drive; the account before switching
+        self.audio_error = ""
         QApplication.instance().applicationStateChanged.connect(self._state)
         if self.s.on:
             self.soon(1500)
@@ -167,10 +171,21 @@ class Syncing(QObject):
         self.save()
         self.busy = True
         self.changed.emit()
-        self._drive(self.s.run(), self._end)
+        self._drive(self._run(), self._end)
+
+    def _run(self):
+        yield from self.s.run()
+        if not self.s.who:
+            try:
+                yield from self.s.account()
+            except sync.Trouble:
+                pass
 
     def _end(self, err):
         self.busy = False
+        if self.closed and err is None:
+            self.save()
+            return self.changed.emit()
         if err is None:
             self.error, self.need, self.tries = "", False, 0
         elif isinstance(err, sync.SignIn):
@@ -184,12 +199,92 @@ class Syncing(QObject):
             self.tries += 1
         self.save()
         self.changed.emit()
+        if err is None and self._sounds():
+            return self.offer()
+        self._again(err)
+        self.offer()
+
+    def _again(self, err=None):
         front = QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
         if self.s.up and err is None:
             self.soon(WORDS)
         else:
             self.soon(min(600000, 15000 * 2 ** min(self.tries, 6)) if err is not None else EVERY if front else QUIET)
-        self.offer()
+
+    # ---- the sound of whole papers
+    def _sounds(self):
+        """After the words: the sound files. True when there is something to do."""
+        P, st = getattr(self.win, "papers", None), self.set
+        if P is None or st["audio_sync"] == "off" and not self.drop or not P.store.usable:
+            return False
+        l = []
+        voice, tag = st["voice"], P.tag()
+        if st["audio_sync"] != "off":
+            for pid, r in sorted(P.recs.items(), key=lambda q: -q[1].get("opened", 0))[:200]:
+                if not (r["sk"].get("s") or r["sk"].get("i")) or not os.path.isfile(r.get("path", "")):
+                    continue
+                s = P.script(pid)
+                k = s.get("keys", {}).get(voice)
+                if not k and pid not in P.by_doc.values() and not r.get("send"):
+                    continue
+                names = sorted(set(k or ()))
+                import hashlib
+
+                def take(b, pid=pid):
+                    P.store.unpack(pid, b)
+                    P.changed.emit(pid)
+                    P.worker.count(pid)
+
+                l.append(dict(id=self.s._paper(r["sk"]), voice=voice, which=hashlib.sha256("".join(names).encode()).hexdigest()[:8], count=len(names), whole=lambda pid=pid: P.ready(pid) >= 1,
+                              send=bool(k) and s.get("tag") == tag and (st["audio_sync"] == "all" or bool(r.get("send"))), take=take,
+                              pack=lambda pid=pid, names=names, r=r: P.store.pack(pid, names, dict(paper=r["sk"], voice=voice))))
+        self.busy = self.sound = True
+        self.changed.emit()
+        self._drive(self.s.audio(l, float(st["audio_drive"]), tuple(self.drop)), self._sounds_end)
+        return True
+
+    def _sounds_end(self, err):
+        self.busy = self.sound = False
+        if err is None:
+            self.drop = set()
+            self.audio_error = self.s.audio_note
+        elif isinstance(err, sync.SignIn):
+            self.error, self.need = str(err), True
+            save_key(self.s.secret)
+        else:
+            self.audio_error = str(err)
+        self.save()
+        self.changed.emit()
+        self._again()
+
+    def audio_ready(self, pid):
+        """A paper was prepared completely."""
+        if self.on and self.set["audio_sync"] != "off":
+            self.soon(1500)
+
+    # ---- what was heard
+    def push_ears(self, pid):
+        P = self.win.papers
+        r = P.recs.get(pid)
+        if not self.on or r is None:
+            return
+        e = P.heard_of(pid)
+        if self.s.set_ears(r["sk"], e["r"], e["p"]):
+            self.save()
+            self.soon(PLACES)
+
+    def take_ears(self, d=None):
+        """Lines from other devices come to the ones here, and the other way round."""
+        P = getattr(self.win, "papers", None)
+        if P is None or not self.on:
+            return
+        for pid in [P.pid(d)] if d is not None else list(P.recs):
+            r = P.recs.get(pid)
+            e = self.s.ears(r["sk"]) if r else None
+            if e:
+                P.merge(pid, e[0], {k: [list(q) for q in v] for k, v in e[1].items()})
+                x = P.heard_of(pid)
+                self.s.set_ears(r["sk"], x["r"], x["p"])
 
     def _drive(self, gen, end):
         """Hands the requests of a generator to Google, one after the other, without ever stopping the window."""
@@ -209,6 +304,7 @@ class Syncing(QObject):
                         self.note()
                         self.s.take()
                         self.show_all()
+                        self.take_ears()
                         self.save()
                     elif "wait" in q:
                         return QTimer.singleShot(q["wait"] * 1000, step)
@@ -390,6 +486,8 @@ class Syncing(QObject):
     def heard(self, d=None, ended=False):
         d = d or self.win.doc
         sk = self.papers.get(d.id) if d is not None else None
+        if self.on and d is not None and getattr(self.win, "papers", None) is not None and self.win.papers.pid(d):
+            self.push_ears(self.win.papers.pid(d))
         if not self.on or not sk:
             return
         at = [0, 0] if ended else self.set["listened"].get(d.path)
@@ -422,8 +520,65 @@ class Syncing(QObject):
             save_key(self.s.secret)
             self.save()
             self.t.stop()
+            if self.old:
+                return self._who()
             self.soon(50)
+        elif self.old:
+            self._back()
         self.changed.emit()
+
+    # ---- another Google account
+    asked = Signal(str, str)         # after switching: the old account and the new one, "" when unknown
+
+    def switch(self):
+        """Connects this computer with another Google account. When that is cancelled, the old one stays."""
+        s = self.s
+        self.old = dict(secret=dict(s.secret), who=s.who, aud=s.aud, seen=dict(s.seen), mine=s.mine, up=set(s.up))
+        self.sign_in()
+
+    def _back(self):
+        o, self.old = self.old, None
+        s = self.s
+        s.secret, s.who, s.aud, s.seen, s.mine, s.up = o["secret"], o["who"], o["aud"], o["seen"], o["mine"], o["up"]
+        s.token, s.until = "", 0
+        save_key(s.secret)
+        self.save()
+        self.soon(3000)
+
+    def _who(self):
+        """Which account is it now? Then everything goes to the new folder."""
+        self.busy = True
+        self.changed.emit()
+
+        def end(err):
+            self.busy = False
+            o = self.old
+            self.save()
+            self.soon(50)
+            self.changed.emit()
+            if o and o["who"] and self.s.who and o["who"].lower() != self.s.who.lower():
+                self.asked.emit(o["who"], self.s.who)
+            else:
+                self.old = None
+                self.asked.emit("", self.s.who)
+        self._drive(self.s.account(), end)
+
+    def erase_old(self, done):
+        """Deletes PaperGlide's folder in the account that was left."""
+        o, self.old = self.old, None
+        if not o:
+            return done(None)
+        self.stop()
+        self.busy = True
+        self.changed.emit()
+        x = sync.Sync(None, o["secret"], self.s.name)
+
+        def end(err):
+            self.busy = False
+            self.changed.emit()
+            self.soon(500)
+            done(err)
+        self._drive(x.erase(), end)
 
     def keep_setup(self, t):
         cid, key = sync.read_setup(t)
@@ -434,7 +589,7 @@ class Syncing(QObject):
 
     def stop(self):
         """Ends what is going on; nothing is lost, it is done again later."""
-        self.gen, self.busy, self.signing = None, False, False
+        self.gen, self.busy, self.signing, self.sound = None, False, False, False
         self.t.stop()
         if self.rep is not None and hasattr(self.rep, "abort"):
             try:
@@ -445,6 +600,8 @@ class Syncing(QObject):
 
     def cancel(self):
         self.stop()
+        if self.old:
+            self._back()
         self.changed.emit()
 
     def leave(self):
@@ -471,7 +628,7 @@ class Syncing(QObject):
 
     def close(self, ms=4000):
         """The last changes go up while the window closes, for a few seconds at most."""
-        if not self.on or getattr(self, "closed", False):
+        if not self.on or self.closed:
             return
         self.closed = True
         self.heard()
@@ -479,6 +636,9 @@ class Syncing(QObject):
         self.note_place()
         self.note()
         self.save()
+        if self.sound:                                         # the sound goes on the next time
+            self.stop()
+            self.sound = False
         if not self.s.up or self.need or self.tries:
             return self.stop()
         if not self.busy:
@@ -498,6 +658,8 @@ class Syncing(QObject):
             return self.error or "Not connected"
         if self.error:
             return self.error
+        if self.sound:
+            return "Syncing audio\u2026"
         if self.busy and not self.s.last:
             return "Bringing everything together\u2026"
         if self.busy:

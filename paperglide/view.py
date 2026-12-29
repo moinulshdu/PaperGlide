@@ -37,6 +37,8 @@ class PageView(QAbstractScrollArea):
     jumpOther = Signal(int, float)       # Ctrl+click: open a target in the other view
     scrolledBy = Signal(float)
     toolDone = Signal()
+    cited = Signal(object, object)       # [(number, page, rect)] of a citation that was clicked, and where on the screen
+    goOn = Signal()                      # the sign "you stopped here" was clicked
     message = Signal(str)
 
     def __init__(self, eng, cache, settings, parent=None):
@@ -52,6 +54,9 @@ class PageView(QAbstractScrollArea):
         self.drag = None
         self.search, self.search_now, self.search_rx = {}, None, None      # page -> [(a, b)]
         self.speak = None                # (page, a, b) being read aloud
+        self.ears = None                 # (document, page) -> what was heard there; None: not shown
+        self.stopped = None              # document -> (page, character) where listening stopped, or None
+        self._ear_cache = {}
         self.changes = None              # {page: [(rects, kind, number)]} while two versions are compared
         self.change_now = -1
         self.flash = None
@@ -721,6 +726,8 @@ class PageView(QAbstractScrollArea):
                         p.fillRect(B(q), QColor(c))
                         if k == self.change_now:
                             p.fillRect(B((q[0], q[3], q[2], q[3] + 1.6)), QColor({"added": "#13754a", "removed": "#b42318", "changed": "#9a5b00"}[kind]))
+            if self.ears is not None:
+                self._draw_ears(p, i, pt, r, z)
             if self.speak and self.speak[0] == i:
                 p.setCompositionMode(mult)
                 box = self.speak[3] if len(self.speak) > 3 else None          # an equation is one piece
@@ -755,6 +762,52 @@ class PageView(QAbstractScrollArea):
             p.setPen(Qt.PenStyle.NoPen)
             for hx, hy in self._handles(a, q):
                 p.drawRect(QRectF(hx - 5, hy - 5, 10, 10))
+
+    # ---- what was heard
+    def _stop_rect(self, i, pt):
+        """The small sign beside the line where listening stopped, in page points."""
+        s = self.stopped(self.doc) if self.stopped and self.ears is not None else None
+        if not s or s[0] != i:
+            return None
+        ln = next((q for q in T.lines_of(pt) if q.a <= s[1] < q.b), None) or next((q for q in T.lines_of(pt) if q.a >= s[1]), None)
+        if ln is None:
+            return None
+        x, y = max(7.5, ln.x0 - 9), (ln.y0 + ln.y1) / 2
+        return pt.rect_out((x - 6.5, y - 6.5, x + 6.5, y + 6.5))
+
+    def _draw_ears(self, p, i, pt, r, z):
+        from .papers import heard_lines
+        l = self.ears(self.doc, i)
+        key = (self.doc.id, i, id(pt))
+        sig = repr(l)
+        c = self._ear_cache.get(key)
+        if c is None or c[0] != sig:
+            if len(self._ear_cache) > 80:
+                self._ear_cache.clear()
+            c = self._ear_cache[key] = (sig, heard_lines(pt, l))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(95, 200, 195, 190) if self.night else QColor(18, 144, 138, 165))
+        for q in c[1]:
+            b = QRectF(r.x() + q[0] * z, r.y() + q[1] * z, max(1.6, (q[2] - q[0]) * z), max(1.6, (q[3] - q[1]) * z))
+            p.drawRoundedRect(b, 1.2, 1.2)
+        s = self._stop_rect(i, pt)
+        if s:
+            b = QRectF(r.x() + s[0] * z, r.y() + s[1] * z, (s[2] - s[0]) * z, (s[3] - s[1]) * z)
+            if b.width() < 15:
+                b = QRectF(b.center().x() - 7.5, b.center().y() - 7.5, 15, 15)
+            p.setBrush(QColor("#0f766e"))
+            p.drawEllipse(b)
+            w = b.width() * .66
+            p.drawPixmap(QRectF(b.center().x() - w / 2, b.center().y() - w / 2 - .3, w, w), icons.pixmap("phones", "#ffffff", 32), QRectF(0, 0, 64, 64))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+
+    def on_stop(self, h):
+        pt = self.doc.texts.get(h[0]) if self.doc is not None and self.on_page(h) else None
+        s = self._stop_rect(h[0], pt) if pt is not None else None
+        m = max(0, 9 / self.zoom - 6.5)
+        return bool(s) and s[0] - m <= h[1] <= s[2] + m and s[1] - m <= h[2] <= s[3] + m
 
     def _handles(self, a, q):
         if a["kind"] in ("image", "rect", "ellipse"):
@@ -1225,8 +1278,13 @@ class PageView(QAbstractScrollArea):
             return
         if self.tool != "select":
             return
+        if self.on_stop(h):
+            return self.goOn.emit()
         link = self.link_at(h)
         if link:
+            if len(link) > 4 and not mods & Qt.KeyboardModifier.ControlModifier:
+                q = self.screen_rect(h[0], (h[1], h[2], h[1] + 1, h[2] + 1))
+                return self.cited.emit(link[4], self.viewport().mapToGlobal(q.center().toPoint()))
             other = bool(mods & Qt.KeyboardModifier.ControlModifier)
             if link[0] == "uri":
                 self.openLink.emit(link[1])
@@ -1250,9 +1308,19 @@ class PageView(QAbstractScrollArea):
                 pt._words = [(m, T.sel_rects(pt, m[0], m[1])) for m in mentions(pt)]
             for m, rects in pt._words:
                 if any(r[0] - 1 <= x <= r[2] + 1 and r[1] <= y <= r[3] for r in rects):
+                    if m[2] == "ref":
+                        continue
                     t = self.doc.index.find(m[2], m[3])
                     if t and not (t[0] == i and t[1][0] <= x <= t[1][2] and t[1][1] <= y <= t[1][3]):
                         return "page", t[0], t[1], True
+            if not hasattr(pt, "_cites") or pt._cites is None:
+                from .citecard import citations
+                pt._cites = [(m, T.sel_rects(pt, m[0], m[1])) for m in citations(pt)]
+            for m, rects in pt._cites:
+                if any(r[0] - 1.5 <= x <= r[2] + 1.5 and r[1] - 1.5 <= y <= r[3] + 1.5 for r in rects):
+                    l = [(k, *t) for k, t in ((k, self.doc.index.find("ref", str(k))) for k in m[2]) if t]
+                    if l and not any(q[1] == i and q[2][0] <= x <= q[2][2] and q[2][1] <= y <= q[2][3] for q in l):
+                        return "page", l[0][1], l[0][2], True, l
         for x0, y0, x1, y1, kind, target in self.doc.page_links(i):
             if x0 - 1 <= x <= x1 + 1 and y0 - 1 <= y <= y1 + 1:
                 if kind == "uri":
@@ -1264,6 +1332,10 @@ class PageView(QAbstractScrollArea):
                 refs = [q for q in self.doc.index._all("refs") if q[1] == p and abs(q[2][1] - ty) < 14]
                 best = eq[2] if eq else fg[3] if fg else (min(refs, key=lambda q: abs(q[2][1] - ty))[2] if refs else rf[2] if rf else None)
                 if best:
+                    if not eq and not fg and refs:              # the publisher's own link: the number belongs to the entry it leads to
+                        q = min(refs, key=lambda q: abs(q[2][1] - ty))
+                        if not (p == i and q[2][0] <= x <= q[2][2] and q[2][1] <= y <= q[2][3]):
+                            return "page", p, q[2], True, [(q[0], p, q[2])]
                     return "page", p, best, True
                 return "page", p, (0, ty, float(self.doc.sizes[p, 0]), min(float(self.doc.sizes[p, 1]), ty + 130)), False
         return None

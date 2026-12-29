@@ -14,7 +14,7 @@ PaperGlide reads, marks up and signs PDF files. On macOS, use Command (⌘) wher
 
 - Contents lists the sections and subsections. If the PDF has no contents of its own, PaperGlide looks for headings in the text. You can change the list or make your own (section 18).
 - Page thumbnails shows every page as a small picture.
-- Click a mention such as "Fig. 2", "Eq. (3)", "Table 1" or "[12]" to jump there. Point at it for a moment to see a preview without leaving the page.
+- Click a mention such as "Fig. 2", "Eq. (3)" or "Table 1" to jump there. Point at it for a moment to see a preview without leaving the page. A click on a citation such as "[12]" opens a card with the reference (section 20).
 - After a jump, **Back to page …** returns you to exactly where you were. **Top** goes to the first page.
 - Hold Ctrl and click a link to open its target in the other view.
 - Turn the mouse wheel with Ctrl held down, or pinch on a trackpad, to zoom.
@@ -83,6 +83,7 @@ In the thumbnails, select pages and drag them to a new place, rotate or delete t
 
 - Tools › Measure › Set Scale: draw a line along the scale bar of a microscope picture and type its length.
 - Then draw lines across particles. PaperGlide shows each length, the average and the standard deviation.
+- **Sizes** shows a histogram with the average, the spread and a normal curve. Save it for Excel or as a picture.
 - Copy results pastes into Excel.
 
 ## 14. Read a graph
@@ -95,7 +96,18 @@ In the thumbnails, select pages and drag them to a new place, rotate or delete t
 - For each curve you see the highest point, the width at half height and the area. Double-click a name to rename the curve.
 - Save for Excel puts all curves on one sheet and the measurements on another. CSV and Copy are there too.
 
+- **Fit peaks** finds the peaks of a curve and gives position, height, width at half height and area, each with its uncertainty. Choose Gauss, Lorentz or a mix, the number of peaks and the base line.
+- **Keep to compare** remembers a curve. **Tools › Compare Curves** shows curves from different papers in one plot: as they are, all with the highest point at 1, or stacked.
+
 Where one curve hides another, the hidden part cannot be read.
+
+**Contour plots and heat maps**
+
+- When the graph has a color bar, PaperGlide turns every color into a number. Include the color bar and its numbers in your rectangle.
+- Move the mouse over the plot to see x, y and the value. In a plot with color steps you see the range of the step.
+- Cut across, up, or along any line; the cut appears at the right. You can fit its peaks, keep it to compare, or save it.
+- **Save the whole plot as a table** gives a grid for Excel, or a list of x, y and value as CSV.
+- If the plot or the color bar was not found, take the last two tools and drag over them. Right-click an axis or the bar to type a value.
 
 ## 15. Copy a table
 
@@ -115,6 +127,7 @@ Tools › Recognize Text makes scanned pages searchable. It runs on your compute
 - **Sum icon:** reads the last equation slowly and exactly, part by part.
 - **Moon icon:** stops after this section, or in 15, 30 or 60 minutes.
 - Next to the settings you see the time left in this section and in the whole paper.
+- **Lines in the margin** stand beside every sentence that you heard to its end. The small headphones sign shows where you stopped; click it to go on. Contents shows a percentage or a check mark for each section. Hide them with View › Show What You Have Heard. To start fresh, right-click the paper in the list and choose **Mark as Not Heard**. The lines are never saved in the PDF and never printed.
 - Each paper remembers where you stopped listening. Press Read Aloud again and choose **Continue there**.
 - Choose a voice by its name: 20 American and 8 British ones. Heart is the standard one. Set the speed next to it.
 - **Equations:** short ones are read in full. Of long ones you hear what they give ("Equation 4 gives theta, the total fractional occupancy"), and an equation that cannot be read safely is announced. No equation is skipped in silence.
@@ -128,6 +141,14 @@ Tools › Recognize Text makes scanned pages searchable. It runs on your compute
 - **Save as Audio** makes an MP3 file with a chapter for each section. Send it to your phone and listen anywhere.
 
 The voice runs on your computer and needs no internet.
+
+**Saved audio**
+
+- What was read once is kept, so it starts at once the next time, at any speed. One hour needs about 30 MB.
+- **Tools › Saved Audio** prepares whole papers in advance. Switch on **Prepare my open PDFs automatically**, or right-click a paper and choose **Prepare Audio First**. One paper is finished before the next one begins. Drag papers to change the order.
+- Automatic preparing waits for the charger. You can allow the battery and choose at which charge it stops.
+- When the space is full, the audio of the papers that you opened longest ago is deleted first. It can always be made again.
+- In the lists, headphones with a percentage mean how much you heard, and an arrow with a percentage means how much is ready to listen. A check mark means all. The arrow is orange while the paper is being prepared, and a star means that it comes first.
 
 ## 18. Word libraries
 
@@ -165,6 +186,14 @@ You can stop at any time and go on later with **Go on with the last check**.
 
 ## 20. Citations
 
+Click a citation in the text, such as [12], [3-6] or a small raised number. A card shows the reference, and the page stays where it is:
+
+- **Open online** opens the link or DOI in your browser. **Google Scholar** searches for the reference.
+- **Open my copy** appears when PaperGlide knows a PDF of that paper on your computer.
+- **Copy** copies the reference. **Go there** jumps to the reference list; the Back button returns.
+
+To jump at once, hold Ctrl and click: the list opens in the other view.
+
 Tools › Copy Citation makes a BibTeX entry. Look up online asks doi.org for the complete one.
 
 ## 21. All notes in one table
@@ -190,6 +219,22 @@ Tools › Sync My Devices keeps your words, word libraries, reading places and v
 - Without the internet you work as usual. Everything goes up later.
 - The cloud icon at the top right shows that sync is on. A "!" in it means that something needs you: click it.
 - If the same word was changed on two devices, the newest change wins. All other changes are joined.
+- The lines beside what you heard are joined from all devices.
+- **Audio of my papers** can travel too. Choose **All prepared papers**, or **Papers I choose** and then right-click a paper: **Send Audio to My Devices**.
+
+## 25. Print
+
+Ctrl+P opens a window with a live preview. Turn the mouse wheel over it to see the other sheets.
+
+- **Pages:** all, this page, odd, even, or some, for example 1-8, 11. **Skip the reference pages** leaves out pages that hold nothing but references.
+- **Sides:** both sides if your printer can. **Both sides by hand** prints the front sides, waits until you turned the stack, and prints the back sides.
+- **Paper:** size, portrait or landscape, color or black and white, 1, 2, 4, 6 or 9 pages on each side.
+- **Cut off the wide white margins** prints the text larger.
+- Print with or without your highlights, notes and drawings.
+- **Save as PDF** is in the list of printers. The text in it can still be selected, except in black and white.
+- **System window** opens the print window of your computer, for example for a special paper tray.
+
+Your choices are remembered, except pages and copies.
 
 # Quick Start
 
@@ -241,15 +286,28 @@ You do this once for each device.
 ## What is stored
 
 - Terms and how they are said, your voice choices, and for each paper a page, a place on it and a few numbers that recognize the paper.
-- Never your PDFs, titles, sentences, highlights or passwords.
-- Everything together stays under a few megabytes. At most 1,000 papers are remembered.
+- Never your PDFs, their titles, highlights or passwords. Sentences only as sound, and only if you switch audio on.
+- Which places of a paper you heard, as numbers.
+- The audio of your papers, only if you switch it on: about 25 MB for 50 minutes. You choose how much space it may use. A person who can open your Google Drive could listen to it.
+- Without audio, everything together stays under a few megabytes. At most 1,000 papers are remembered.
 
 PaperGlide can see only the files that it made itself, not your other files in Google Drive. You can see the folder **PaperGlide Sync** in Google Drive; please leave its files as they are. If you delete the folder by accident, PaperGlide makes it again.
 
 ## Stop
 
 - **Disconnect this computer** stops sync here. Your words stay.
+- **Switch Google account** connects this computer with another account. See below.
 - **Delete from Google Drive** removes the folder and disconnects all devices. The words on each device stay.
+
+## Move to another Google account
+
+1. On the computer open **Tools › Sync My Devices** and click **Switch Google account**. Read the window and click **Continue**.
+2. Click **Copy the code and open Google**. Choose the **new** account. If the old one appears, click **Use another account**. Paste the code and allow the access.
+3. PaperGlide asks whether to delete the folder in the old account. Choose **Keep it for now** while other devices still use it.
+4. Do the same on your other computers. On a phone open **Settings › Sync my devices**, choose **Disconnect this phone**, and connect again with the new account. Your words, places and audio stay on each device.
+5. When all devices are moved, delete the old folder **PaperGlide Sync** at drive.google.com.
+
+You do not need a new Google project. The file or setup code from the first time works for any Google account, as long as the project says **In production**.
 
 ## If something does not work
 
@@ -284,6 +342,7 @@ On macOS, use Command (⌘) for Ctrl.
 - **V** select, **S** snapshot, **H** highlight, **U** underline, **T** text, **N** note, **P** pen, **E** eraser, **G** signature
 - **Ctrl+C** copy text, **Ctrl+Shift+C** copy as image
 - **Ctrl+F** find, **Ctrl+Shift+F** find in all open PDFs, **F3** next (⌘G on macOS)
+- **Click** a citation for its reference card, **Ctrl+click** to open the list in the other view
 - **Ctrl+M** measure (⇧⌘M on macOS), **Ctrl+Shift+R** read aloud, **Space** pause, **Ctrl+Shift+H** highlight what you just heard
 - **F4** and **Shift+F4** next and previous change while comparing
 - **Ctrl+B** add a bookmark
@@ -337,6 +396,8 @@ Tools › Open Settings Folder has a file named errors.log. Please send it with 
 - XFA forms (made with Adobe LiveCycle) and scripts inside PDFs do not run.
 - Comments, text boxes and stamps made in other programs are shown but cannot be edited, except highlights, underlines, notes, boxes, ellipses and drawings.
 - Contents, figures, tables and equations are found by looking at the page. Unusual layouts can give wrong or missing entries.
+- Raised citation numbers are told from powers and formulas by their look. Now and then one is missed.
+- Numbers from contour plots are only as fine as the color steps of the plot.
 - Copied tables and traced graphs are estimates. Check them before you use the numbers. Bar charts and several black curves that cross need your help.
 - Read Aloud decides from the layout what is a citation, an abbreviation or an equation. Unusual papers can fool it, and long equations are described, not read in full. The voices speak English.
 - Measurements are as exact as the scale bar and the line you draw.
@@ -347,7 +408,7 @@ Tools › Open Settings Folder has a file named errors.log. Please send it with 
 # Privacy & Safety
 
 - Your PDFs stay on your computer. PaperGlide has no account, no tracking and no advertising.
-- PaperGlide uses the internet only when you ask it to: Look up online sends the DOI to doi.org, Search the web and web links open your browser, Check for Updates asks github.com for the newest version, Sync talks to your own Google Drive if you connect it, and Python Packages downloads packages when you confirm.
+- PaperGlide uses the internet only when you ask it to: Look up online sends the DOI to doi.org, Search the web and web links open your browser, Check for Updates asks github.com for the newest version, Sync talks to your own Google Drive if you connect it, a citation card opens your browser only when you click Open online or Google Scholar, and Python Packages downloads packages when you confirm.
 - Text recognition and reading aloud run on your computer. What is read is not sent anywhere.
 - An update is installed only when its fingerprint matches the one published on GitHub.
 - Scripts inside PDFs never run. Only web and email links are opened, never programs.

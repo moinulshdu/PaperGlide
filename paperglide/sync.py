@@ -26,6 +26,8 @@ API = "https://www.googleapis.com"
 FORMAT = 1
 MAX_FILE = 12 << 20
 PLACES = 1000                        # papers whose place is kept
+EARS = 300                           # papers whose heard lines are kept
+AUDIO = re.compile(r"audio-([0-9a-f]{16})-([a-z]{2}_[a-z]{2,20})-(\d{1,5})-([0-9a-f]{8})\.pga")      # paper, voice, sentences, which ones
 OLD = 400 * 86400000                 # removed entries are forgotten after this time
 READ = ("citations", "abbreviations", "equations", "captions", "references", "formulas")
 CHOICES = dict({"read." + k: None for k in READ}, voice=None, voice_speed=None)
@@ -123,6 +125,11 @@ def _good(k, v):
         num = lambda q, hi: isinstance(q, (int, float)) and not isinstance(q, bool) and 0 <= q <= hi
         return len(p) == 2 and isinstance(v, dict) and num(v.get("n"), 100000) and num(v.get("g"), 100000) and num(v.get("y"), 1 if p[0] == "p" else 1e7) and isinstance(v.get("s"), list) and len(v["s"]) <= 16 and \
             all(isinstance(q, int) for q in v["s"]) and _text(v.get("i", ""), 40)
+    if p[0] == "e":                                              # what was heard: {page: [[first, last], …]}
+        if not (len(p) == 2 and isinstance(v, dict) and isinstance(v.get("n"), int) and isinstance(v.get("r"), int) and isinstance(v.get("s"), list) and len(v["s"]) <= 16 and isinstance(v.get("p"), dict) and len(v["p"]) <= 20000):
+            return False
+        return all(isinstance(q, str) and q.isdigit() and isinstance(l, list) and len(l) <= 5000 and all(isinstance(s, list) and len(s) == 2 and all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 1 << 31 for x in s) and s[0] < s[1] for s in l)
+                   for q, l in v["p"].items())
     return True                                                  # something from a newer version: kept and passed on, not used
 
 
@@ -171,6 +178,9 @@ class Sync:
         self.want = dict(dict(words=True, places=True, choices=True), **{k: bool(v) for k, v in s.get("want", {}).items() if k in ("words", "places", "choices")})
         self.last = int(s.get("last", 0))
         self.told = dict(s.get("told", {}))                      # places of others that were offered already
+        self.who = s.get("who") if isinstance(s.get("who"), str) else ""             # the Google account
+        self.aud = {k: list((s.get("aud") or {}).get(k, [])) for k in ("sent", "got")}      # sound files that went up and came down
+        self.audio_note, self.audio_used = "", 0
         self.secret = dict(secret or {})
         self.token, self.until = "", 0
         self.gone = set()                                        # libraries that the user removed just now
@@ -178,7 +188,7 @@ class Sync:
         self.news = 0                                            # goes up when others brought something
 
     def state(self):
-        return dict(v=FORMAT, dev=self.dev, name=self.name, map=self.map, up=sorted(self.up), seen=self.seen, names=self.names, mine=self.mine, off=self.off, want=self.want, last=self.last, told=self.told)
+        return dict(v=FORMAT, dev=self.dev, name=self.name, map=self.map, up=sorted(self.up), seen=self.seen, names=self.names, mine=self.mine, off=self.off, want=self.want, last=self.last, told=self.told, who=self.who, aud=self.aud)
 
     @property
     def on(self):
@@ -317,7 +327,7 @@ class Sync:
         """The number of this paper in the map, also when another device made it."""
         best = None
         for k, e in self.map.items():
-            if k[:2] in ("p\t", "h\t") and e[2] and same_paper(e[2], sk):
+            if k[:2] in ("p\t", "h\t", "e\t") and e[2] and same_paper(e[2], sk):
                 if best is None or k[2:] < best:                 # two devices may have started at the same moment
                     best = k[2:]
         if best is None:
@@ -353,8 +363,31 @@ class Sync:
         e = max(l, key=lambda q: (q[0], q[1]))
         return dict(page=min(int(e[2]["g"]), sk["n"] - 1), y=e[2]["y"], name=self.names.get(e[1], "another device") if e[1] != self.dev else self.name, time=e[0], mine=e[1] == self.dev)
 
+    # ---- what was heard
+    def set_ears(self, sk, r, pages):
+        """pages: {page: [[first, last], …]}; r: when it was marked as not heard the last time. True when it is news."""
+        if not self.want["places"] or not (sk.get("s") or sk.get("i")):
+            return False
+        k = "e\t" + self._paper(sk)
+        old = self.map.get(k)
+        v = dict(sk, r=int(r), p=pages)
+        if old and old[2] and old[2]["r"] == v["r"] and old[2]["p"] == pages or not old and not pages or not _good(k, v):
+            return False
+        self._put(k, v)
+        return True
+
+    def ears(self, sk):
+        """(when it was reset, pages) from any device, or None"""
+        l = [e for k, e in self.map.items() if k.startswith("e\t") and e[2] and same_paper(e[2], sk)]
+        if not l or not self.want["places"]:
+            return None
+        e = max(l, key=lambda q: (q[2]["r"], q[0], q[1]))
+        return e[2]["r"], e[2]["p"]
+
     def _prune(self):
         now = self.now()
+        for k in sorted((k for k in self.map if k.startswith("e\t")), key=lambda k: self.map[k][0], reverse=True)[EARS:]:
+            del self.map[k]
         for pre in ("p\t", "h\t"):
             l = sorted((k for k, e in self.map.items() if k.startswith(pre)), key=lambda k: self.map[k][0], reverse=True)
             for k in l[PLACES:]:
@@ -376,7 +409,7 @@ class Sync:
         return ch
 
     # ------------------------------------------------------------------ talking to Google; every yield is a request dictionary
-    def _ask(self, method, url, body=None, kind="application/json", auth=True, again=True):
+    def _ask(self, method, url, body=None, kind="application/json", auth=True, again=True, raw=False):
         h = {"Accept": "application/json"}
         if auth:
             if not self.token or self.until < self.now_() + 60000:
@@ -386,14 +419,15 @@ class Sync:
             h["Content-Type"] = kind
         if method == "PATCH":                                    # not every phone can send this one by its name
             method, h["X-HTTP-Method-Override"] = "POST", "PATCH"
-        r = yield dict(method=method, url=url, headers=h, body=body)
+        r = yield dict(method=method, url=url, headers=h, body=body, raw=raw)
+        self._answer = r
         code, text = int(r.get("status") or 0), r.get("body") or ""
         self._clock(r.get("date"))
         if code == 0:
             raise Trouble("There is no connection to Google Drive at the moment.", True)
         if code == 401 and auth and again:
             self.token = ""
-            return (yield from self._ask(method, url, body, kind, auth, False))
+            return (yield from self._ask(method, url, body, kind, auth, False, raw))
         return code, text
 
     def _clock(self, d):
@@ -457,6 +491,7 @@ class Sync:
                 self.secret = dict(id=cid, key=sec, refresh=a["refresh_token"])
                 self.token, self.until = a["access_token"], self.now_() + int(a.get("expires_in", 3000)) * 1000
                 self.seen, self.mine, self.up = {}, "", set(self.map)
+                self.who, self.aud = "", dict(sent=[], got=[])
                 return
             e = a.get("error")
             if e == "slow_down":
@@ -571,10 +606,89 @@ class Sync:
 
     newer_format = False
 
+    # ------------------------------------------------------------------ the account and the sound of whole papers
+    def account(self):
+        """Learns which Google account it is; nothing depends on it."""
+        code, t = yield from self._ask("GET", API + "/drive/v3/about?fields=user(emailAddress)")
+        w = (_json(t).get("user") or {}).get("emailAddress") if code == 200 else ""
+        self.who = w[:120] if isinstance(w, str) else ""
+
+    def _sounds(self):
+        out, tok = [], ""
+        while True:
+            code, t = yield from self._ask("GET", API + "/drive/v3/files?q=trashed%%3Dfalse&pageSize=200&fields=nextPageToken,files(%s)" % self.WHAT + ("&pageToken=" + tok if tok else ""))
+            if code != 200:
+                self._fail(code, t)
+            d = _json(t)
+            for f in d.get("files", []):
+                m = AUDIO.fullmatch(f.get("name", ""))
+                if m and re.fullmatch(r"[\w-]{5,200}", f.get("id", "")):
+                    out.append(dict(f, paper=m[1], voice=m[2], which=m[4], size=int(f.get("size") or 0)))
+            tok = re.sub(r"[^\w~!.=-]", "", d.get("nextPageToken") or "")
+            if not tok:
+                return sorted(out, key=lambda f: (f.get("createdTime", ""), f["id"]))
+
+    def audio(self, papers, limit, drop=()):
+        """Brings the sound of papers down and up. papers: [dict(id, voice, which, count, whole, send, pack, take)]. drop: papers whose sound is deleted.
+
+        whole: every sentence is here. pack() gives the file, take(bytes) keeps what came. limit: megabytes in Google Drive."""
+        self.audio_note = ""
+        files = yield from self._sounds()
+        for f in [f for f in files if f["paper"] in drop]:
+            code, t = yield from self._ask("DELETE", API + "/drive/v3/files/" + f["id"])
+            if code not in (200, 204, 404):
+                self._fail(code, t)
+            files.remove(f)
+        self.audio_used = sum(f["size"] for f in files)
+        for p in papers:
+            there = [f for f in files if f["paper"] == p["id"] and f["voice"] == p["voice"]]
+            for f in reversed(there):
+                mark = f["id"] + str(f.get("md5Checksum", ""))[:8]
+                if p["whole"]() or mark in self.aud["got"] or f["size"] > 400 << 20:
+                    continue
+                code, b = yield from self._ask("GET", API + "/drive/v3/files/%s?alt=media" % f["id"], raw=True)
+                if code == 404:
+                    continue
+                if code != 200:
+                    self._fail(code, b if isinstance(b, str) else "")
+                try:
+                    p["take"](b)
+                except (ValueError, KeyError, TypeError, IndexError):
+                    pass                                         # damaged: it is made here
+                self.aud["got"] = (self.aud["got"] + [mark])[-600:]
+                self.aud["sent"] = (self.aud["sent"] + [f["which"]])[-600:]          # when another device deletes it, it does not go up again from here
+            if not p["send"] or not p["whole"]() or p["which"] in self.aud["sent"] or any(f["which"] == p["which"] for f in there):
+                continue
+            b = p["pack"]()
+            if self.audio_used + len(b) - sum(f["size"] for f in there) > limit * 1e6:
+                self.audio_note = "The space for audio in Google Drive is full. Delete the audio of a paper, or allow more space."
+                continue
+            _, folders = yield from self._list()
+            if not folders:
+                return                                           # the next round of the words makes it
+            head = dict(name="audio-%s-%s-%d-%s.pga" % (p["id"], p["voice"], p["count"], p["which"]), parents=[folders[0]["id"]], mimeType="application/octet-stream")
+            code, t = yield from self._ask("POST", API + "/upload/drive/v3/files?uploadType=resumable&fields=id,md5Checksum,size", json.dumps(head))
+            to = str(self._answer.get("location") or "")
+            if code not in (200, 201) or not re.match(r"https://([\w-]+\.)*googleapis\.com/", to):
+                self._fail(code, t)
+            code, t = yield from self._ask("PUT", to, b, "application/octet-stream")
+            if code not in (200, 201):
+                self._fail(code, t)
+            self.aud["sent"] = (self.aud["sent"] + [p["which"]])[-600:]
+            d = _json(t)
+            if d.get("id"):
+                self.aud["got"] = (self.aud["got"] + [d["id"] + str(d.get("md5Checksum", ""))[:8]])[-600:]
+            self.audio_used += len(b)
+            for f in there:                                      # the older sound of the same paper
+                code, t = yield from self._ask("DELETE", API + "/drive/v3/files/" + f["id"])
+                self.audio_used -= f["size"] if code in (200, 204, 404) else 0
+
+    _answer = {}
+
     def erase(self):
         """Removes PaperGlide's files from Google Drive and ends the permission of all devices; the words on each device stay."""
         files, folders = yield from self._list()
-        for f in files + folders:
+        for f in (yield from self._sounds()) + files + folders:
             code, t = yield from self._ask("DELETE", API + "/drive/v3/files/" + f["id"])
             if code not in (200, 204, 404):
                 self._fail(code, t)
@@ -589,6 +703,7 @@ class Sync:
         self.secret = {k: v for k, v in self.secret.items() if k in ("id", "key")}
         self.token, self.until = "", 0
         self.seen, self.mine, self.up = {}, "", set(self.map)
+        self.who, self.aud = "", dict(sent=[], got=[])
 
 
 DEFAULT = {"voice": "af_heart", "voice_speed": 1.0, "read.citations": True, "read.abbreviations": True, "read.equations": "smart", "read.captions": "full", "read.references": False, "read.formulas": True}
