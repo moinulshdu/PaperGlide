@@ -14,6 +14,8 @@ PaperGlide itself is under the MIT License. It contains or uses the work of othe
 | ONNX Runtime | MIT | github.com/microsoft/onnxruntime |
 | python-soundfile; libsndfile with LAME and mpg123 | BSD 3-Clause; LGPL | github.com/bastibe/python-soundfile |
 | NumPy, Pillow, OpenCV | BSD 3-Clause, MIT-CMU, Apache License 2.0 | numpy.org, python-pillow.org, opencv.org |
-| Fonts Inter, Caveat, Dancing Script, Great Vibes, Sacramento | SIL Open Font License 1.1 | in paperglide/assets/fonts |
+| ziamath and ziafont, by Collin J. Delker; latex2mathml, by Ronie Martinez | MIT | github.com/cdelker/ziamath, github.com/roniemartinez/latex2mathml |
+| Fonts STIX Two Math and DejaVu Sans, inside ziamath and ziafont | SIL Open Font License 1.1; Bitstream Vera and DejaVu licence | stixfonts.org, dejavu-fonts.github.io |
+| Fonts Liberation Sans, Serif and Mono, Inter, Caveat, Dancing Script, Great Vibes, Sacramento | SIL Open Font License 1.1 | in paperglide/assets/fonts |
 
 The text of the Apache License 2.0 is at https://www.apache.org/licenses/LICENSE-2.0.

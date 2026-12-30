@@ -15,7 +15,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import engine as E
-from . import saver
+from . import filebox, saver
 from .analysis import DocIndex, index_page
 from .settings import folder, write_atomic
 
@@ -112,6 +112,8 @@ class Document(QObject):
         self._tick = itertools.count(1)
         self._temps = []
         self._index_job = None
+        self.saving = 0                   # how many times it is being written right now
+        self.moving = False               # its file is being renamed
         self.stamp = self._stat()
         self.measure = {}                 # page -> (points per unit, unit)
         self.measures = []                # measured lines
@@ -453,9 +455,43 @@ class Document(QObject):
             saver.write(src, dst, annots, touched, fields, pw, order, items, toc=toc)
 
         def fin(j):
+            self.saving -= 1
             if j.error is None and order is None:
                 self._saved(dst, step)
             done(j.error)
+        self.saving += 1
+        self.eng.submit(work, -5, fin)
+
+    def move_job(self, dst, replace, done):
+        """Gives the file another name or place, between two other jobs. done(error or None)."""
+        src, pw = self.path, self.password
+        shown = self.work == src
+
+        def work(e, j):
+            if shown:
+                e.drop(self.id, forget=False)                    # Windows cannot rename a file that is open
+            try:
+                filebox.move(src, dst, replace)
+            except filebox.Kept as ex:
+                if shown:
+                    e.register(self.id, dst, pw)
+                return ex
+            if shown:
+                e.register(self.id, dst, pw)
+
+        def fin(j):
+            self.moving = False
+            if j.error is None:
+                unsaved = os.path.exists(self._rec_path()) or self._rec.isActive()
+                self.clear_recovery()
+                self.path = dst
+                if shown:
+                    self.work = dst
+                self.stamp = self._stat()
+                if unsaved and self.dirty:
+                    self.write_recovery()
+            done(j.error or j.result)
+        self.moving = True
         self.eng.submit(work, -5, fin)
 
     def _saved(self, dst, step):

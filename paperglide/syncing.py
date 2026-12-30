@@ -268,8 +268,8 @@ class Syncing(QObject):
         r = P.recs.get(pid)
         if not self.on or r is None:
             return
-        e = P.heard_of(pid)
-        if self.s.set_ears(r["sk"], e["r"], e["p"]):
+        e, m = P.heard_of(pid), P.read_of(pid)
+        if self.s.set_ears(r["sk"], e["r"], e["p"]) | self.s.set_ears(r["sk"], m["r"], m["p"], True):
             self.save()
             self.soon(PLACES)
 
@@ -280,11 +280,12 @@ class Syncing(QObject):
             return
         for pid in [P.pid(d)] if d is not None else list(P.recs):
             r = P.recs.get(pid)
-            e = self.s.ears(r["sk"]) if r else None
-            if e:
-                P.merge(pid, e[0], {k: [list(q) for q in v] for k, v in e[1].items()})
-                x = P.heard_of(pid)
-                self.s.set_ears(r["sk"], x["r"], x["p"])
+            for read in (False, True):
+                e = self.s.ears(r["sk"], read) if r else None
+                if e:
+                    P.merge(pid, e[0], {k: [list(q) for q in v] for k, v in e[1].items()}, read)
+                    x = P.read_of(pid) if read else P.heard_of(pid)
+                    self.s.set_ears(r["sk"], x["r"], x["p"], read)
 
     def _drive(self, gen, end):
         """Hands the requests of a generator to Google, one after the other, without ever stopping the window."""

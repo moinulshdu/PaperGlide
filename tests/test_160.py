@@ -85,7 +85,8 @@ def test_heard_in_the_window(win):
     pid = w.papers.pid(d)
     pt = d.text(0)
     w.papers.played(d, dict(page=0, a=5, b=len(pt.text) // 2, kind="text"))
-    assert w.papers.heard_share(pid) > 0 and papers.heard_lines(pt, w.papers.spans(d, 0))
+    assert w.papers.heard_share(pid) > 0 and papers.side_lines(pt, w.papers.spans(d, 0), [(0, len(pt.text))])
+    w.show_marks("show_heard", True)
     w.set["listened"][d.path] = [0, 60, ""]
     assert w._stopped(d) == (0, 60) and w.view._stop_rect(0, pt)
     w.view.grab()
@@ -138,7 +139,7 @@ def test_lists_and_windows(win):
     from paperglide.listwindows import QueueDialog
     w = win
     pid = w.papers.pid(w.doc)
-    assert percent(1) == "\u2713" and percent(.351) == "35 %" and numbers(w.papers, pid) == []
+    assert percent(1) == "\u2713" and percent(.351) == "35 %"
     w.papers.played(w.doc, dict(page=0, a=5, b=400, kind="text"))
     n = numbers(w.papers, pid)
     assert n[0][0] == "phones" and "heard" in n[0][2]

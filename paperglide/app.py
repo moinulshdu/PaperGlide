@@ -208,6 +208,17 @@ def selftest(out=None):
     step("mark up and save", mark)
     step("fonts and icon", lambda: _check_assets())
 
+    def equations():
+        from . import equation
+        t = r"E = \frac{hc}{\lambda} \quad \ce{Cd^2+ + S^2- -> CdS}"
+        w, h = equation.size_of(t, 12)
+        dst = os.path.join(d, "equation.pdf")
+        saver.write(pdf, dst, [dict(id="q", page=0, kind="eq", color="#1b2430", tex=t, size=12, rect=(72, 300, 72 + w, 300 + h))], set())
+        items, _ = saver.read_annotations(dst)
+        assert [(a["kind"], a["tex"]) for a in items] == [("eq", t)], items
+        return "%.0f x %.0f points" % (w, h)
+    step("equations", equations)
+
     def window():
         from .window import Window
         win = Window()

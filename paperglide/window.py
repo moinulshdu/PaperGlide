@@ -14,15 +14,17 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServic
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QProgressDialog, QPushButton, QSizePolicy, QSlider, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import APP_NAME, __version__, analysis, dialogs, export, icons, ocr, paint, saver, textlayout
+from . import APP_NAME, __version__, analysis, dialogs, equation, export, filebox, icons, ocr, paint, saver, textbox, textlayout
 from . import engine as E
 from .model import Document, ImageCache
 from .papers import Papers, places_of
 from .panels import KIND, Contents, Figures, Notes, Search, SideTabs, Snapshot, Thumbs
 from .settings import Settings, folder
 from .theme import THEMES, sheet
-from .view import MARKS, SHAPES, PageView
-from .widgets import AnnotBar, PaneHead, SelectionBar, Swatches, TabStrip, Toast, paint_button, repaint_icons, segmented, tool_button
+from .stylebar import GROUP, StyleBar
+from .view import MARKS, SHAPES, PageView, TextEditor
+from .filebox import FileBox
+from .widgets import AnnotBar, PaneHead, SelectionBar, Swatches, TabStrip, Toast, ToolRow, paint_button, repaint_icons, segmented, tool_button
 
 MAC = sys.platform == "darwin"
 
@@ -61,13 +63,14 @@ class Window(QMainWindow):
         self.shape_doc = None
         self.snap_img = None
         self._closing = False
+        self._filebox = None              # the panel to rename or move a PDF
         self._scale_text = "100 nm"
         self._net = None
         self._ocr = None
         self._search_jobs = []
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
-        self.setMinimumSize(760, 480)
+        self.setMinimumSize(800, 480)
         self._build()
         self._menus()
         self.apply_theme()
@@ -88,7 +91,7 @@ class Window(QMainWindow):
         self.papers = Papers(self)
         self.side.papers = self.papers
         self.panels["contents"].heard = self._sections_heard
-        self._section_at = {}
+        self._section_at, self._read_undo = {}, []
         self._fresh_t = QTimer(self, singleShot=True, interval=700)
         self._fresh_t.timeout.connect(self._show_papers)
         self.papers.changed.connect(self._paper_changed)
@@ -127,7 +130,7 @@ class Window(QMainWindow):
         self.strip.setFixedHeight(48)
         col.addWidget(self.strip)
         # toolbar
-        bar = QFrame(objectName="toolbar")
+        bar = ToolRow(objectName="toolbar")
         bar.setFixedHeight(56)
         row = QHBoxLayout(bar)
         row.setContentsMargins(12, 0, 12, 0)
@@ -136,6 +139,10 @@ class Window(QMainWindow):
         self.b_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         row.addWidget(self.b_menu)
         self.b_menu.setVisible(not MAC)
+        self.b_list = tool_button("list", "Show or hide the open PDFs (Ctrl+L)", th, True)
+        self.b_list.setChecked(not s["side_hidden"])
+        self.b_list.clicked.connect(self.show_list)
+        row.addWidget(self.b_list)
         self.side_btn = {}
         for k, ic, tip in (("contents", "panel", "Contents"), ("thumbs", "grid", "Page thumbnails"), ("figures", "fig", "Figures and equations"),
                            ("notes", "notes", "Notes")):
@@ -146,7 +153,7 @@ class Window(QMainWindow):
         row.addWidget(self._sep())
         self.tool_btn = {}
         for k, ic, tip in (("select", "cursor", "Select (V)"), ("snap", "snap", "Snapshot: exact text or area as an image (S)"), ("highlight", "hl", "Highlight (H)"),
-                           ("underline", "ul", "Underline, strike or wavy line (U)"), ("text", "text", "Add text or a note (T)"), ("pen", "pen", "Pen and shapes (P)"),
+                           ("underline", "ul", "Underline, strike or wavy line (U)"), ("text", "text", "Add text, a note or an equation (T)"), ("pen", "pen", "Pen and shapes (P)"),
                            ("image", "sign", "Signature (G)")):
             b = tool_button(ic, tip, th, True, obj="tool")
             b.clicked.connect(lambda _=False, k=k: self.tool_clicked(k))
@@ -173,10 +180,17 @@ class Window(QMainWindow):
         self.b_link.toggled.connect(lambda on: s.__setitem__("linked", on))
         row.addWidget(self.b_link)
         row.addStretch(1)
+        self.b_ear = tool_button("phones", "Lines beside what you heard", th, True)
+        self.b_read = tool_button("book", "Lines beside what you read: select a word or a sentence to mark it", th, True, obj="readb")
+        for b, k in ((self.b_ear, "show_heard"), (self.b_read, "show_read")):
+            b.setChecked(s[k])
+            b.clicked.connect(lambda on, k=k: self.show_marks(k, on))
+            row.addWidget(b)
+        row.addWidget(self._sep())
         self.b_undo = tool_button("undo", "Undo (Ctrl+Z)", th)
         self.b_redo = tool_button("redo", "Redo (Ctrl+Shift+Z)", th)
         self.b_save = tool_button("save", "Save (Ctrl+S)", th)
-        self.b_undo.clicked.connect(lambda: self.doc and self.doc.undo())
+        self.b_undo.clicked.connect(lambda: self.undo())
         self.b_redo.clicked.connect(lambda: self.doc and self.doc.redo())
         self.b_save.clicked.connect(lambda: self.save())
         for b in (self.b_undo, self.b_redo, self.b_save):
@@ -234,7 +248,7 @@ class Window(QMainWindow):
         for k, w in self.panels.items():
             getattr(self, self.where[k]).addWidget(w)
             w.closed.connect(lambda k=k: self.show_panel(k, False))
-        for w, lo in ((self.side, 220), (self.left, 200), (self.right, 250)):
+        for w, lo in ((self.side, 262), (self.left, 200), (self.right, 250)):
             w.setMinimumWidth(lo)
         self.panes = QSplitter(Qt.Orientation.Horizontal)
         self.panes.setHandleWidth(9)
@@ -243,7 +257,7 @@ class Window(QMainWindow):
         for q in self.pane:
             self.panes.addWidget(q)
             v = q.view
-            v.activated.connect(lambda k=q.k: self.focus_pane(k))
+            v.activated.connect(lambda k=q.k: (self._filebox and self._filebox.close_(), self.focus_pane(k)))
             v.pageChanged.connect(lambda _i, k=q.k: self._page_changed(k))
             v.selectionDone.connect(lambda k=q.k: self._selected(k))
             v.annotPicked.connect(lambda a, k=q.k: self._annot_picked(k, a))
@@ -254,10 +268,13 @@ class Window(QMainWindow):
             v.scrolledBy.connect(lambda d, k=q.k: self._linked(k, d))
             v.cited.connect(lambda refs, at, v=v: self.show_references(v, refs, at))
             v.goOn.connect(self.go_on_listening)
+            v.readRange.connect(lambda v=v: self.mark_selected_read(v))
+            v.editing.connect(lambda ed, k=q.k: self._typing(k, ed))
             v.toolDone.connect(lambda: self.set_tool("select"))
             v.message.connect(lambda m: self.toast.say(m))
             v.verticalScrollBar().valueChanged.connect(lambda _v, k=q.k: self._moved(k))
             q.head.close.connect(lambda k=q.k: self.close_pane(k))
+            q.head.named.connect(lambda k=q.k: (self.focus_pane(k), self.rename_doc()))
             v.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             v.customContextMenuRequested.connect(lambda p, k=q.k: self._view_menu(k, p))
         self.active = 0
@@ -270,8 +287,8 @@ class Window(QMainWindow):
         self.selbar = SelectionBar(self.pane[0].view.viewport())
         self.selbar.act.connect(self.selection_action)
         self.abar = AnnotBar(self.pane[0].view.viewport(), th)
-        self.abar.recolor.connect(lambda c: self.doc and self.doc.modify(self.abar.aid, color=c))
-        self.abar.remove.connect(lambda: self.doc and self.doc.remove(self.abar.aid))
+        self.abar.style.connect(self.restyle)
+        self.abar.remove.connect(self._bin)
         self.abar.note.connect(self._note_edited)
         # panels -> actions
         p = self.panels
@@ -360,8 +377,8 @@ class Window(QMainWindow):
                 self.body.insertWidget(i, w)
         for i, w in enumerate(order):
             self.body.setStretchFactor(i, 1 if w is self.mid else 0)
-        self.side.setVisible(t != "top" and bool(self.docs))
-        self.strip.setVisible(t == "top" and bool(self.docs))
+        self.side.setVisible(t != "top" and bool(self.docs) and not self.set["side_hidden"])
+        self.strip.setVisible(t == "top" and bool(self.docs) and not self.set["side_hidden"])
 
     def _sizes(self):
         """Give each panel its remembered width."""
@@ -431,12 +448,13 @@ class Window(QMainWindow):
         act(f, "All Notes as One Table\u2026", self.export_table)
         act(f, "Print\u2026", self.print_doc, "Ctrl+P")
         f.addSeparator()
+        act(f, "Rename or Move\u2026", lambda: self.rename_doc(), "F2")
         act(f, "Show File in Folder", self.reveal)
         act(f, "Close PDF", lambda: self.close_doc(self.doc), "Ctrl+W")
         a = act(f, "Quit", self.close, "Ctrl+Q")
         a.setMenuRole(QAction.MenuRole.QuitRole)
         e = mb.addMenu("&Edit")
-        act(e, "Undo", lambda: self.doc and self.doc.undo(), "Ctrl+Z", k="undo")
+        act(e, "Undo", self.undo, "Ctrl+Z", k="undo")
         act(e, "Redo", lambda: self.doc and self.doc.redo(), ["Ctrl+Shift+Z", "Ctrl+Y"], k="redo")
         e.addSeparator()
         act(e, "Copy Text", self.copy_text, "Ctrl+C")
@@ -454,7 +472,9 @@ class Window(QMainWindow):
         for k, n, key in (("none", "One View", "Ctrl+1"), ("v", "Vertical Split", "Ctrl+2"), ("h", "Horizontal Split", "Ctrl+3")):
             act(w, n, lambda k=k: self.set_split(k), key)
         w.addSeparator()
-        act(w, "Show What You Have Heard", lambda on: (self.set.__setitem__("show_heard", on), self._show_ears(), self._show_papers()), None, bool(self.set["show_heard"]), "ears")
+        act(w, "Show the Open PDFs", self.show_list, "Ctrl+L", not self.set["side_hidden"], "list")
+        act(w, "Lines Beside What You Heard", lambda on: self.show_marks("show_heard", on), None, bool(self.set["show_heard"]), "show_heard")
+        act(w, "Lines Beside What You Read", lambda on: self.show_marks("show_read", on), None, bool(self.set["show_read"]), "show_read")
         w.addSeparator()
         act(w, "Zoom In", lambda: v().set_zoom(v().zoom * 1.15), ["Ctrl++", "Ctrl+="])
         act(w, "Zoom Out", lambda: v().set_zoom(v().zoom / 1.15), "Ctrl+-")
@@ -490,6 +510,7 @@ class Window(QMainWindow):
         act(sub, "Copy Measurements", self.copy_measures)
         act(sub, "Clear Measurements", self.clear_measures)
         act(t, "Read a Graph", lambda: self.set_tool("graph"))
+        act(t, "Open a Saved Graph\u2026", lambda: self.open_graph())
         act(t, "Compare Curves\u2026", self.compare_curves)
         act(t, "Copy a Table", lambda: self.set_tool("table"))
         act(t, "Copy Citation (BibTeX)\u2026", self.cite)
@@ -519,6 +540,7 @@ class Window(QMainWindow):
         act(h, "Check for Updates\u2026", self.check_updates)
         act(h, "Go Back to an Earlier Version\u2026", self.earlier_versions)
         act(h, "Python Packages\u2026", self.packages)
+        act(h, "Reset All Settings\u2026", self.reset_settings)
         h.addSeparator()
         a = act(h, "About " + APP_NAME, self.about)
         a.setMenuRole(QAction.MenuRole.AboutRole)
@@ -529,12 +551,12 @@ class Window(QMainWindow):
         self.b_menu.setMenu(big)
         self.b_tools.setMenu(self._tools_menu(t, sub))
         # single-letter tools work while reading, not while typing
-        self.keys = dict(V="select", S="snap", H="highlight", U="underline", T="text", P="pen", G="image", N="note", E="erase", C="column")
+        self.keys = dict(V="select", S="snap", H="highlight", U="underline", T="text", P="pen", G="image", N="note", Q="eq", E="erase", C="column")
 
     def _tools_menu(self, t, sub):
         m = QMenu(self)
         by = {a.text().rstrip("\u2026"): a for a in t.actions()}
-        for l in (("Measure", "Read a Graph", "Compare Curves", "Copy a Table"), ("Copy Citation (BibTeX)", "Compare Two Versions"), ("Read Aloud", "Quick Listen", "Listening List", "Saved Audio")):
+        for l in (("Measure", "Read a Graph", "Open a Saved Graph\u2026", "Compare Curves", "Copy a Table"), ("Copy Citation (BibTeX)", "Compare Two Versions"), ("Read Aloud", "Quick Listen", "Listening List", "Saved Audio")):
             if m.actions():
                 m.addSeparator()
             for n in l:
@@ -572,6 +594,12 @@ class Window(QMainWindow):
         app.setPalette(pal)
         app.setStyleSheet(sheet(t))
         repaint_icons(self, k)
+        for q in getattr(self, "pane", ()):
+            q.head.title.theme = k
+        if hasattr(self, "abar"):
+            self.abar.look.set_theme(k)
+        if hasattr(self, "b_ear"):
+            self._mark_buttons()
         self.tabs.theme = k
         self.tabs.update()
         for q in self.pane:
@@ -753,6 +781,9 @@ class Window(QMainWindow):
         last = None
         for p in paths:
             p = os.path.abspath(p)
+            if p.lower().endswith(".pgraph"):
+                QTimer.singleShot(0, lambda p=p: self.open_graph(p))
+                continue
             if p.lower().endswith(".pgwords"):
                 QTimer.singleShot(0, lambda p=p: self.libraries(p))
                 continue
@@ -812,6 +843,8 @@ class Window(QMainWindow):
 
     def _doc_shown(self):
         d = self.doc
+        if self._filebox is not None and self._filebox.d is not d:
+            self._filebox.close_()
         i = next((i for i in range(self.tabs.count()) if d and self.tabs.tabData(i) == d.id), -1)
         b = self.tabs.blockSignals(True)
         self.tabs.setCurrentIndex(i)
@@ -844,8 +877,8 @@ class Window(QMainWindow):
     def _docs_changed(self):
         self.side.set_docs(self.docs, self.doc)
         on = bool(self.docs)
-        self.strip.setVisible(on and self.set["tabs"] == "top")
-        self.side.setVisible(on and self.set["tabs"] != "top")
+        self.strip.setVisible(on and self.set["tabs"] == "top" and not self.set["side_hidden"])
+        self.side.setVisible(on and self.set["tabs"] != "top" and not self.set["side_hidden"])
         self.mid.setCurrentWidget(self.panes if on else self.empty)
         if not on:
             self._fill_recent()
@@ -920,7 +953,9 @@ class Window(QMainWindow):
                 self.panels["notes"].fill()
             if self.panels["thumbs"].isVisibleTo(self):
                 self.panels["thumbs"].list.viewport().update()
-            if self.abar.isVisible() and d.get(self.abar.aid) is None:
+            if self.abar.isVisible() and d.get(self.abar.aid) is not None:
+                self.abar.look.load(d.get(self.abar.aid)["kind"], d.get(self.abar.aid))
+            if self.abar.isVisible() and self.abar.aid and d.get(self.abar.aid) is None:
                 self.abar.aid = None
                 self.abar.hide()
 
@@ -949,7 +984,7 @@ class Window(QMainWindow):
         on = bool(d and d.ready)
         for b in list(self.side_btn.values()) + list(self.tool_btn.values()) + [self.b_tools, *self.split_btn.values()]:
             b.setEnabled(on)
-        self.b_undo.setEnabled(on and d.can_undo)
+        self.b_undo.setEnabled(on and (d.can_undo or any(x[0] is d for x in self._read_undo)))
         self.b_redo.setEnabled(on and d.can_redo)
         self.b_save.setEnabled(on and d.dirty)
 
@@ -976,6 +1011,9 @@ class Window(QMainWindow):
     # ================================================================ closing, saving
     def close_doc(self, d, ask=True):
         if d is None:
+            return False
+        if d.moving:
+            self.toast.say("The file is still being moved. One moment, please.")
             return False
         for q in self.pane:
             if q.view.doc is d and q.view._editor:
@@ -1066,6 +1104,9 @@ class Window(QMainWindow):
             self._write(d, path)
 
     def _write(self, d, path, then=None):
+        if d.moving:
+            was = d.path
+            return QTimer.singleShot(120, lambda: self._write(d, d.path if path == was else path, then))
         def done(err):
             if err:
                 traceback.print_exception(err)
@@ -1082,6 +1123,95 @@ class Window(QMainWindow):
             if then:
                 then()
         d.save_job(path, done)
+
+    # ---------------------------------------------------------------- the file itself: another name, another folder
+    def rename_doc(self, d=None):
+        """Opens the panel under the name above the page."""
+        d = d or self.doc
+        if d is None or not d.ready:
+            return
+        if self._filebox is not None:
+            again = self._filebox.d is d
+            self._filebox.close_()
+            if again:
+                return
+        self._commit()
+        self.selbar.hide()
+        c = self.centralWidget()
+        b = self._filebox = FileBox(self, d, c)
+        q = next((q for q in (self.pane[self.active], self.pane[1 - self.active]) if q.view.doc is d and q.isVisible()), None)
+        at = q.head.mapTo(c, QPoint(6, q.head.height() + 2)) if q else self.panes.mapTo(c, QPoint(20, 44)) if self.panes.isVisible() else QPoint(40, 100)
+        b.adjustSize()
+        b.move(max(8, min(at.x(), c.width() - b.width() - 8)), at.y())
+        b.show()
+        b.raise_()
+        b.name.setFocus()
+        b.name.selectAll()
+
+    def move_file(self, d, new, then=None, ask=True):
+        """The PDF gets another name or folder; its places, marks, groups, audio and unsaved markup go with it."""
+        new, old = os.path.abspath(new), d.path
+        if new == old or d.moving:
+            return
+        if d.saving:                                             # first the one, then the other
+            return QTimer.singleShot(120, lambda: d in self.docs and self.move_file(d, new, then, ask))
+        other = next((q for q in self.docs if q is not d and os.path.normcase(q.path) == os.path.normcase(new)), None)
+        if other:
+            return self.toast.say("\u201c%s\u201d is open in another tab. Close it first." % os.path.basename(new), 5000)
+        replace = False
+        if os.path.exists(new) and not filebox.same(new, old):
+            if ask:
+                m = QMessageBox(QMessageBox.Icon.Warning, APP_NAME, "Replace \u201c%s\u201d?" % os.path.basename(new), QMessageBox.StandardButton.NoButton, self)
+                m.setInformativeText("There is a file with this name in \u201c%s\u201d already. If you replace it, that file is lost." % os.path.basename(os.path.dirname(new)))
+                yes = m.addButton("Replace", QMessageBox.ButtonRole.DestructiveRole)
+                m.setDefaultButton(m.addButton(QMessageBox.StandardButton.Cancel))
+                m.exec()
+                if m.clickedButton() is not yes:
+                    return
+                replace = True
+            else:
+                return self.toast.say("There is a file with this name already.", 5000)
+
+        def fin(ex):
+            kept = isinstance(ex, filebox.Kept)
+            if ex is not None and not kept:
+                return self._message("\u201c%s\u201d could not be renamed or moved." % os.path.basename(old),
+                                     "Nothing was changed. The file or the folder may be protected, or another program may be using the file.\n\n(%s)" % ex)
+            self._file_moved(d, old, new)
+            if then:
+                then()
+            if kept:
+                return self._message("The file is at its new place, but the old one could not be removed.", "You can delete it yourself:\n%s" % old)
+            a, b = os.path.dirname(old), os.path.dirname(new)
+            self.toast.say("Renamed." if filebox.same(a, b) else "Moved to \u201c%s\u201d." % (os.path.basename(b) or b))
+        d.move_job(new, replace, fin)
+
+    def _file_moved(self, d, old, new):
+        """Everything that remembers a PDF by its file name learns the new one."""
+        s, was = self.set, os.path.normcase(old)
+        name = lambda p: new if os.path.normcase(p) == was else p
+
+        def once(l):
+            out = []
+            for p in map(name, l):
+                if p not in out:
+                    out.append(p)
+            return out
+        for k in ("recent", "open", "queue"):
+            s[k] = once(s[k])
+        for k in ("positions", "listened"):
+            for p in [p for p in s[k] if os.path.normcase(p) == was]:
+                s[k][new] = s[k].pop(p)
+        for g, l in s["groups"].items():
+            s["groups"][g] = once(l)
+        self._closed = [name(p) for p in getattr(self, "_closed", [])]
+        for pid, r in self.papers.recs.items():
+            if os.path.normcase(r.get("path", "")) == was:
+                r.update(path=new, name=d.name, title=d.title)
+                self.papers.changed.emit(pid)
+        self.papers.soon()
+        d.titled.emit()
+        self.save_state()
 
     def _message(self, text, more=""):
         m = QMessageBox(self)
@@ -1130,6 +1260,9 @@ class Window(QMainWindow):
 
     def closeEvent(self, e):
         self._commit()
+        if any(d.moving for d in self.docs):
+            self.toast.say("A file is still being moved. One moment, please.")
+            return e.ignore()
         dirty = [d for d in self.docs if d.dirty]
         if dirty and not getattr(self, "_force", False):
             if len(dirty) == 1:
@@ -1270,7 +1403,7 @@ class Window(QMainWindow):
     def set_tool(self, k):
         self._commit()
         self.tool = k
-        group = {"snaprect": "snap", "snappage": "snap", "squiggly": "underline", "strike": "underline", "note": "text", "erase": "pen",
+        group = {"snaprect": "snap", "snappage": "snap", "squiggly": "underline", "strike": "underline", "note": "text", "eq": "text", "erase": "pen",
                  **{x: "pen" for x in SHAPES}}.get(k, k)
         for n, b in self.tool_btn.items():
             b.setChecked(n == group)
@@ -1285,7 +1418,7 @@ class Window(QMainWindow):
             if w:
                 w.hide()
                 w.deleteLater()
-        th, c = self.set["theme"], self.set["colors"]
+        th = self.set["theme"]
 
         def modes(items, on):
             f = QFrame(objectName="seg")
@@ -1300,11 +1433,13 @@ class Window(QMainWindow):
                 l.addWidget(b)
             self.opt.addWidget(f)
 
-        def colors(key):
-            sw = Swatches()
-            sw.set(c[key])
-            sw.picked.connect(lambda v: c.__setitem__(key, v))
-            self.opt.addWidget(sw)
+        self.opt_look = None
+
+        def look():
+            b = self.opt_look = StyleBar(th, 1, False, False)
+            b.load(k, self._next_look(k))
+            b.changed.connect(self.restyle)
+            self.opt.addWidget(b)
 
         def note(t):
             self.opt.addWidget(QLabel(t, objectName="soft"))
@@ -1314,23 +1449,22 @@ class Window(QMainWindow):
             note({"snap": "Select from any word to any other word, equations included.", "snaprect": "Drag a rectangle around anything.",
                   "snappage": "Click a page."}[k])
         elif group == "highlight":
-            colors("highlight")
+            look()
             note("Drag over words to highlight them.")
         elif group == "underline":
             modes([("underline", "ul", "Underline"), ("strike", "strike", "Strike through"), ("squiggly", "squig", "Wavy underline")],
                   lambda x: (self.set.__setitem__("markup", x), self.set_tool(x)))
-            colors("line")
+            look()
         elif group == "text":
-            modes([("text", "text", "Text on the page"), ("note", "note", "Sticky note (N)")], self.set_tool)
-            colors("text" if k == "text" else "note")
-            if k == "text":
-                self.opt.addWidget(self._slider("Size", 7, 48, self.set["text_size"], 1, lambda v: self.set.__setitem__("text_size", v)))
+            modes([("text", "text", "Text on the page"), ("note", "note", "Sticky note (N)"), ("eq", "eq", "Equation, typed as LaTeX (Q)")], self.set_tool)
+            look()
+            if k == "eq":
+                note("Click where the equation belongs.")
         elif group == "pen":
             modes([("pen", "pen", "Pen"), ("rect", "rect", "Box"), ("ellipse", "ellipse", "Ellipse"), ("line", "line", "Line"), ("arrow", "arrow", "Arrow"),
                    ("erase", "erase", "Eraser (E)")], self.set_tool)
             if k != "erase":
-                colors("pen" if k == "pen" else "line")
-                self.opt.addWidget(self._slider("Thickness", .5, 12, self.set["pen_width"], 2, lambda v: self.set.__setitem__("pen_width", v)))
+                look()
             else:
                 note("Click or drag over drawings and markup to remove them.")
         elif k == "image":
@@ -1473,7 +1607,7 @@ class Window(QMainWindow):
             v.selected_text(lambda t: (QGuiApplication.clipboard().setText(t), self.toast.say("Text copied.", 1400)))
         elif v.active_annot and self.doc.get(v.active_annot):
             a = self.doc.get(v.active_annot)
-            t = a.get("quote") or a.get("text") or a.get("note")
+            t = a.get("quote") or a.get("text") or a.get("tex") or a.get("note")
             if t:
                 QGuiApplication.clipboard().setText(t)
                 self.toast.say("Text copied.", 1400)
@@ -1650,6 +1784,20 @@ class Window(QMainWindow):
             colors(words, f) if f and f["x"].ready and f["y"].ready else curves() if not f else self._color_words(im, words, f, colors)
         self.eng.submit(job, E.P_VISIBLE, got)
 
+    def open_graph(self, path=None):
+        """A graph that was saved in the middle of the work."""
+        from . import graphdialog
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Open a saved graph", self._dir(), "PaperGlide graph (*.pgraph)")
+        if not path:
+            return
+        try:
+            im, w = graphdialog.GraphDialog.read_work(path)
+        except ValueError as ex:
+            return self.toast.say(str(ex))
+        self.graph = graphdialog.GraphDialog(self, im, self.set["theme"], os.path.dirname(os.path.abspath(path)), paper=w["paper"], work=w)
+        self.graph.open()
+
     def _color_words(self, im, words, f, show):
         """The numbers are part of the picture: they are recognized first."""
         if not ocr.available() or len(words) > 3:
@@ -1748,7 +1896,9 @@ class Window(QMainWindow):
         if k != self.active:
             return
         a = v.doc.get(aid) if aid and v.doc else None
-        if not a or v.tool != "select" or (v.drag and v.drag[0] == "move" and v.drag[4]):
+        if self._typed() is not None:
+            return
+        if not a or v.tool != "select" and v.tool not in SHAPES or (v.drag and v.drag[0] == "move" and v.drag[4]):
             if self.abar.isVisible():
                 self.abar.flush()
                 self.abar.hide()
@@ -1757,7 +1907,9 @@ class Window(QMainWindow):
             return
         self.abar.setParent(v.viewport())
         self.abar.load(v.doc.get(aid))
-        b = v.screen_rect(a["page"], paint.bounds(a))
+        self._place_abar(v, v.screen_rect(a["page"], paint.bounds(a)))
+
+    def _place_abar(self, v, b):
         w, h = self.abar.width(), self.abar.height()
         x = max(6, min(b.center().x() - w / 2, v.viewport().width() - w - 6))
         y = b.bottom() + 12
@@ -1768,6 +1920,77 @@ class Window(QMainWindow):
         self.abar.move(int(x), int(y))
         self.abar.show()
         self.abar.raise_()
+
+    # ---- the look of markup: one way for what is typed, selected, or made next
+    def _typed(self):
+        """The box that is being typed in, or None."""
+        ed = self.view._editor
+        return ed if isinstance(ed, TextEditor) and not ed.done else None
+
+    def _typing(self, k, ed):
+        if k != self.active:
+            return
+        if ed is None:
+            if self.abar.isVisible() and not self.abar.aid:
+                self.abar.hide()
+            return
+        v = self.pane[k].view
+        a = ed.look()
+        g = QRectF(ed.geometry())
+        if not self.abar.isVisible() or self.abar.aid or self.abar.parent() is not v.viewport():
+            self.abar.flush()
+            self.abar.setParent(v.viewport())
+        self.abar.load(dict(a, id=None))
+        self._place_abar(v, g)
+
+    def restyle(self, k, x):
+        """A choice in the bar beside a piece of markup or in the row below the tools. It counts for this piece and for the next ones."""
+        S, ed = self.set["styles"], self._typed()
+        a = self.doc.get(self.view.active_annot) if self.doc and self.view.active_annot else None
+        kind = "text" if ed else a["kind"] if a else self.tool
+        group = GROUP.get(kind)
+        if group is None:
+            return
+        if k != "kind":
+            if group == "mark" and k == "color":
+                self.set["colors"]["highlight" if kind == "highlight" else "line"] = x
+            elif group == "note":
+                self.set["colors"]["note"] = x
+            elif k in S.get(group, {}):
+                S[group][k] = float(x) if isinstance(S[group][k], float) else x
+        elif not ed and not a:
+            return self.set_tool(x)
+        if k == "edit":
+            return self.view.edit_text(a, (a["page"], *a["rect"][:2])) if a else None
+        if ed:
+            ed.set_style(k, x)
+        elif a:
+            kw = {k: x}
+            if a["kind"] == "eq" and k == "size":
+                kw["rect"] = equation.fitted(a, size=float(x))
+            if a["kind"] == "text" and k in textbox.STYLE:
+                kw["rect"] = tuple(map(float, textbox.fitted(dict(a, **kw))))
+            self.doc.modify(a["id"], **kw)
+            self.view._reposition()
+        if getattr(self, "opt_look", None) is not None and GROUP.get(self.tool) == group:
+            self.opt_look.load(self.tool, self._next_look(self.tool))
+        self._save_soon()
+
+    def _next_look(self, k):
+        """How the next piece of this kind will look."""
+        g, c = GROUP[k], self.set["colors"]
+        if g == "mark":
+            return dict(self.set["styles"]["mark"], color=c["highlight" if k == "highlight" else "line"])
+        return dict(color=c["note"]) if g == "note" else dict(self.set["styles"][g])
+
+    def _bin(self):
+        ed = self._typed()
+        if ed:
+            tool = self.view.tool
+            ed.drop()
+            return self.set_tool("select") if tool == "text" else None
+        if self.doc:
+            self.doc.remove(self.abar.aid)
 
     def _note_edited(self, t):
         if self.doc and self.doc.get(self.abar.aid):
@@ -1795,7 +2018,10 @@ class Window(QMainWindow):
                            ("find", "Find in All Open PDFs"), ("web", "Search the Web")):
                 m.addSeparator() if key is None else m.addAction(n, lambda key=key: self.selection_action(key))
         elif a:
-            m.addAction("Edit" if a["kind"] == "text" else "Color and Note", lambda: v.edit_text(a, h) if a["kind"] == "text" else v.pick(a["id"]))
+            typed = a["kind"] in ("text", "eq")
+            m.addAction("Edit" if typed else "Color and Note", lambda: v.edit_text(a, h) if typed else v.pick(a["id"]))
+            if a["kind"] == "eq":
+                m.addAction("Copy LaTeX", lambda: QGuiApplication.clipboard().setText(a["tex"]))
             m.addAction("Delete", lambda: self.doc.remove(a["id"]))
         else:
             m.addAction("Copy This Page as Image", lambda: self._snap(self.doc, [(h[0], (0, 0, *map(float, self.doc.sizes[h[0]])), [])], self.copy_image))
@@ -1843,9 +2069,12 @@ class Window(QMainWindow):
                 a.toggled.connect(lambda on: self.send_audio(pid, on))
             if P.heard_share(pid):
                 m.addAction("Mark as Not Heard", lambda: self.mark_unheard(pid))
+            if P.read_share(pid):
+                m.addAction("Mark as Not Read", lambda: self.mark_unheard(pid, True, True))
             if P.store.names(pid):
                 m.addAction("Delete Saved Audio", lambda: self.forget_audio(pid))
             m.addSeparator()
+        m.addAction("Rename or Move\u2026", lambda: self.rename_doc(d))
         m.addAction("Copy File Path", lambda: QGuiApplication.clipboard().setText(d.path))
         m.addAction("Show File in Folder", lambda: self.reveal(d))
         m.addSeparator()
@@ -2463,8 +2692,102 @@ class Window(QMainWindow):
         on = bool(self.set["show_heard"])
         for q in self.pane:
             q.view.ears = self.papers.spans if on else None
+            q.view.reads = self.papers.read_spans if self.set["show_read"] else None
+            q.view.flow = self.papers.flow
             q.view.stopped = self._stopped
             q.view.viewport().update()
+
+    def show_marks(self, k, on):
+        """The two switches in the top bar: headphones and book."""
+        self.set[k] = bool(on)
+        b = self.b_ear if k == "show_heard" else self.b_read
+        b.setChecked(bool(on))
+        self.acts[k].setChecked(bool(on))
+        self._mark_buttons()
+        self._show_ears()
+        if on and k == "show_read":
+            self.toast.say("Select a word or a sentence: PaperGlide marks it as read. Select it again to take the mark away. Shift+click marks everything up to there.", 7000)
+        self._save_soon()
+
+    def _mark_buttons(self):
+        night = self.set["theme"] == "night"
+        for b, c in ((self.b_ear, "#5fc8c3" if night else "#0f7f79"), (self.b_read, "#b9a0f2" if night else "#7a4fc9")):
+            b.setProperty("fg", c if b.isChecked() else None)
+            paint_button(b, self.set["theme"])
+
+    def mark_selected_read(self, v):
+        """The sentences of the selection get the line for what was read."""
+        d, P = v.doc, self.papers
+        if not self.set["show_read"] or d is None or not v.has_selection() or not P.pid(d):
+            return
+        s, keep = v.ordered(), v.shifted
+        pages = list(range(s[0][0], s[1][0] + 1))[:60]
+        parts = {i: (s[0][1] if i == s[0][0] else 0, s[1][1] if i == s[1][0] else 1 << 30) for i in pages}
+        wait = {i for i in pages if not P.flow(d, i)}
+
+        def go():
+            was = P.mark_read(d, parts, keep)
+            if was is None:
+                return self.toast.say("Only normal text is marked: no titles, headings, equations, figures or captions.", 3500)
+            v.last_read = (d.id, s[0][0], s[0][1])
+            self._read_undo = (self._read_undo + [(d, len(d._undo), was)])[-60:]
+            self.sync.push_ears(P.pid(d))
+            self._refresh()
+        if not wait:
+            return go()
+        for i in list(wait):
+            P.look_at(d, i, lambda l, i=i: (wait.discard(i), go() if not wait and not self._closing else None))
+
+    def undo(self):
+        d = self.doc
+        if d is None:
+            return
+        k = next((k for k in range(len(self._read_undo) - 1, -1, -1) if self._read_undo[k][0] is d), None)
+        if k is not None and len(d._undo) <= self._read_undo[k][1]:
+            self.papers.put_read(self._read_undo.pop(k)[2])
+            self.sync.push_ears(self.papers.pid(d))
+            return self._refresh()
+        d.undo()
+
+    def show_list(self, on=None):
+        """Shows or hides the open PDFs, at the side or along the top."""
+        on = bool(self.set["side_hidden"]) if on is None else bool(on)
+        self._keep_sizes()
+        self.set["side_hidden"] = not on
+        self.b_list.setChecked(on)
+        self.acts["list"].setChecked(on)
+        self._place_side()
+        QTimer.singleShot(0, self._sizes)
+        self._save_soon()
+
+    def reset_settings(self, ask=True):
+        """Everything looks and works as on the first day; papers, marks, words, sync and audio stay."""
+        if ask:
+            from .dialogs import ResetDialog
+            if not ResetDialog(self).exec():
+                return
+        self._commit()
+        if self.reader is not None and self.reader.on:
+            self.reader.stop()
+        self.set_tool("select")
+        self.set.reset()
+        for k in list(self.side_btn):
+            self.show_panel(k, False)
+        self.apply_theme()
+        self.set_split("none")
+        self.b_link.setChecked(False)
+        for k in ("show_heard", "show_read"):
+            self.show_marks(k, False)
+        self.set["side_hidden"] = False
+        self.set_tabs(self.set["tabs"])
+        self.b_list.setChecked(True)
+        self.acts["list"].setChecked(True)
+        for q in self.pane:
+            q.view.set_fit("width")
+        self.papers.worker.look()
+        self._show_papers()
+        self.save_state()
+        self.toast.say("All settings are back to standard.")
 
     def _stopped(self, d):
         r = self.reader
@@ -2480,7 +2803,7 @@ class Window(QMainWindow):
     def _paper_known(self, d):
         self.sync.take_ears(d)
         pid = self.papers.pid(d)
-        if self.papers.heard_share(pid) or self.papers.recs[pid].get("send"):
+        if self.papers.heard_share(pid) or self.papers.read_share(pid) or self.papers.recs[pid].get("send"):
             self.papers.worker.count(pid)
 
     def _paper_changed(self, pid):
@@ -2499,7 +2822,7 @@ class Window(QMainWindow):
     def _sections_heard(self, d, rows):
         """How much of each section of the contents was heard."""
         pid = self.papers.pid(d)
-        if not pid or not self.set["show_heard"] or not self.papers.heard_of(pid)["p"]:
+        if not pid or not self.papers.heard_of(pid)["p"] and not self.papers.read_of(pid)["p"]:
             return []
         key = tuple(rows)
         at = self._section_at.get(d.id)
@@ -2512,21 +2835,25 @@ class Window(QMainWindow):
                     self._paper_changed(pid)
             self.eng.submit(lambda e, j: places_of(e, d.id, key), E.P_INDEX, got)
             return []
-        return self.papers.by_section(pid, at[1]) if at[1] else []
+        return list(zip(self.papers.by_section(pid, at[1], True), self.papers.by_section(pid, at[1]))) if at[1] else []
 
-    def mark_unheard(self, pid, ask=True):
+    def mark_unheard(self, pid, ask=True, read=False):
         if ask:
             m = QMessageBox(self)
             m.setWindowTitle(APP_NAME)
-            m.setText("Mark this paper as not heard?")
+            m.setText("Mark this paper as not %s?" % ("read" if read else "heard"))
             m.setInformativeText("The lines beside the text and the percentage go away%s." % (", also on your other devices" if self.sync.on else ""))
-            a = m.addButton("Mark as not heard", QMessageBox.ButtonRole.AcceptRole)
+            a = m.addButton("Mark as not %s" % ("read" if read else "heard"), QMessageBox.ButtonRole.AcceptRole)
             m.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
             m.exec()
             if m.clickedButton() is not a:
                 return
-        self.set["listened"].pop(self.papers.recs.get(pid, {}).get("path", ""), None)
-        self.papers.unhear(pid)
+        if read:
+            self.papers.unread(pid)
+            self._read_undo = [x for x in self._read_undo if self.papers.pid(x[0]) != pid]
+        else:
+            self.set["listened"].pop(self.papers.recs.get(pid, {}).get("path", ""), None)
+            self.papers.unhear(pid)
         self.sync.push_ears(pid)
 
     def prepare_first(self, pid, on=True):
@@ -3217,11 +3544,11 @@ class Window(QMainWindow):
         self._printw.open()
 
     def dragEnterEvent(self, e):
-        if any(u.toLocalFile().lower().endswith((".pdf", ".pgwords")) for u in e.mimeData().urls()):
+        if any(u.toLocalFile().lower().endswith((".pdf", ".pgwords", ".pgraph")) for u in e.mimeData().urls()):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        self.open_files([u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile().lower().endswith((".pdf", ".pgwords"))])
+        self.open_files([u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile().lower().endswith((".pdf", ".pgwords", ".pgraph"))])
 
     def reveal(self, d=None):
         d = d or self.doc

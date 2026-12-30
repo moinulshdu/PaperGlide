@@ -125,7 +125,7 @@ def _good(k, v):
         num = lambda q, hi: isinstance(q, (int, float)) and not isinstance(q, bool) and 0 <= q <= hi
         return len(p) == 2 and isinstance(v, dict) and num(v.get("n"), 100000) and num(v.get("g"), 100000) and num(v.get("y"), 1 if p[0] == "p" else 1e7) and isinstance(v.get("s"), list) and len(v["s"]) <= 16 and \
             all(isinstance(q, int) for q in v["s"]) and _text(v.get("i", ""), 40)
-    if p[0] == "e":                                              # what was heard: {page: [[first, last], …]}
+    if p[0] in ("e", "m"):                                              # what was heard: {page: [[first, last], …]}
         if not (len(p) == 2 and isinstance(v, dict) and isinstance(v.get("n"), int) and isinstance(v.get("r"), int) and isinstance(v.get("s"), list) and len(v["s"]) <= 16 and isinstance(v.get("p"), dict) and len(v["p"]) <= 20000):
             return False
         return all(isinstance(q, str) and q.isdigit() and isinstance(l, list) and len(l) <= 5000 and all(isinstance(s, list) and len(s) == 2 and all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 1 << 31 for x in s) and s[0] < s[1] for s in l)
@@ -327,7 +327,7 @@ class Sync:
         """The number of this paper in the map, also when another device made it."""
         best = None
         for k, e in self.map.items():
-            if k[:2] in ("p\t", "h\t", "e\t") and e[2] and same_paper(e[2], sk):
+            if k[:2] in ("p\t", "h\t", "e\t", "m\t") and e[2] and same_paper(e[2], sk):
                 if best is None or k[2:] < best:                 # two devices may have started at the same moment
                     best = k[2:]
         if best is None:
@@ -364,11 +364,11 @@ class Sync:
         return dict(page=min(int(e[2]["g"]), sk["n"] - 1), y=e[2]["y"], name=self.names.get(e[1], "another device") if e[1] != self.dev else self.name, time=e[0], mine=e[1] == self.dev)
 
     # ---- what was heard
-    def set_ears(self, sk, r, pages):
+    def set_ears(self, sk, r, pages, read=False):
         """pages: {page: [[first, last], …]}; r: when it was marked as not heard the last time. True when it is news."""
         if not self.want["places"] or not (sk.get("s") or sk.get("i")):
             return False
-        k = "e\t" + self._paper(sk)
+        k = ("m\t" if read else "e\t") + self._paper(sk)
         old = self.map.get(k)
         v = dict(sk, r=int(r), p=pages)
         if old and old[2] and old[2]["r"] == v["r"] and old[2]["p"] == pages or not old and not pages or not _good(k, v):
@@ -376,9 +376,9 @@ class Sync:
         self._put(k, v)
         return True
 
-    def ears(self, sk):
+    def ears(self, sk, read=False):
         """(when it was reset, pages) from any device, or None"""
-        l = [e for k, e in self.map.items() if k.startswith("e\t") and e[2] and same_paper(e[2], sk)]
+        l = [e for k, e in self.map.items() if k.startswith("m\t" if read else "e\t") and e[2] and same_paper(e[2], sk)]
         if not l or not self.want["places"]:
             return None
         e = max(l, key=lambda q: (q[2]["r"], q[0], q[1]))
@@ -386,8 +386,9 @@ class Sync:
 
     def _prune(self):
         now = self.now()
-        for k in sorted((k for k in self.map if k.startswith("e\t")), key=lambda k: self.map[k][0], reverse=True)[EARS:]:
-            del self.map[k]
+        for pre in ("e\t", "m\t"):
+            for k in sorted((k for k in self.map if k.startswith(pre)), key=lambda k: self.map[k][0], reverse=True)[EARS:]:
+                del self.map[k]
         for pre in ("p\t", "h\t"):
             l = sorted((k for k, e in self.map.items() if k.startswith(pre)), key=lambda k: self.map[k][0], reverse=True)
             for k in l[PLACES:]:

@@ -14,7 +14,7 @@ from pikepdf import Array, Dictionary, Name, Stream, String
 KINDS = {"/Highlight": "highlight", "/Underline": "underline", "/Squiggly": "squiggly", "/StrikeOut": "strike",
          "/Ink": "ink", "/Square": "rect", "/Circle": "ellipse", "/Text": "note"}
 OURS = {"/FreeText": "text", "/Line": "line", "/Stamp": "image"}
-SUBTYPE = {v: k for k, v in {**KINDS, **OURS}.items()} | {"arrow": "/Line"}
+SUBTYPE = {v: k for k, v in {**KINDS, **OURS}.items()} | {"arrow": "/Line", "eq": "/Stamp"}
 
 
 def page_matrix(page):
@@ -106,6 +106,8 @@ def read_annotations(path, password=None):
                     d.update(page=i, origin=k, note=d.get("note") or str(a.get("/Contents", "")))
                     if kind == "text":
                         d["text"], d["note"] = d["note"], ""
+                    elif d["kind"] == "eq":
+                        d["note"] = ""
                     items.append(d)
                     strip.setdefault(i, []).append(k)
                 except Exception:
@@ -123,6 +125,18 @@ def _read_one(a, kind, m, mine):
         d["width"] = float(bs.W)
     elif "/Border" in a and len(a.Border) > 2:
         d["width"] = float(a.Border[2])
+    if bs is not None and str(bs.get("/S", "")) == "/D":
+        l = [float(v) for v in bs.get("/D", [3])]
+        d["dash"] = "dot" if l and l[0] < max(.6, d["width"] * .8) else "dash"
+    if kind in ("rect", "ellipse"):
+        if len(a.get("/IC", [])):
+            d["fill"] = _hex(a.IC)
+        # the frame of the annotation is larger than the shape by the room for its line
+        rd = [float(v) for v in a.get("/RD", [])] or ([d["width"] + 1] * 4 if mine else [0] * 4)
+        x0, y0, x1, y1 = min(r[0], r[2]) + rd[0], min(r[1], r[3]) + rd[3], max(r[0], r[2]) - rd[2], max(r[1], r[3]) - rd[1]
+        if x1 > x0 and y1 > y0:
+            p, q = _fwd(m, x0, y0), _fwd(m, x1, y1)
+            d["rect"] = (min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1]))
     if kind in ("highlight", "underline", "squiggly", "strike"):
         qp = [float(v) for v in a.get("/QuadPoints", [])]
         quads = []
@@ -148,6 +162,17 @@ def _read_one(a, kind, m, mine):
         d["size"] = float(s.group(1)) if s else 12.0
         c = re.search(r"([\d.]+) ([\d.]+) ([\d.]+) rg", da)
         d["color"] = "#%02x%02x%02x" % tuple(round(float(v) * 255) for v in c.groups()) if c else "#1b2430"
+        st = a.get("/PGStyle")
+        if st is not None:
+            d.update(font=str(st.get("/Font", "Inter")), bold=bool(st.get("/Bold", False)), italic=bool(st.get("/Italic", False)), fixed=bool(st.get("/Fixed", False)), tall=float(st.get("/Tall", 0)),
+                     align=("left", "center", "right")[min(2, max(0, int(a.get("/Q", 0))))])
+            if "/Fill" in st:
+                d["fill"] = _hex(st.Fill)
+    elif kind == "image" and "/PGTeX" in a:
+        st = a.get("/PGStyle", {})
+        d.update(kind="eq", tex=str(a.PGTeX)[:4000], size=float(st.get("/Size", 10)), note=" ")
+        if "/Fill" in st:
+            d["fill"] = _hex(st.Fill)
     elif kind == "image":
         img = a.get("/PGImage")
         if img is None:
@@ -156,7 +181,25 @@ def _read_one(a, kind, m, mine):
     return d
 
 
+def _hex(l):
+    v = [float(x) for x in l]
+    if len(v) == 1:
+        v *= 3
+    elif len(v) == 4:
+        v = [(1 - x) * (1 - v[3]) for x in v[:3]]
+    return "#%02x%02x%02x" % tuple(round(max(0, min(1, x)) * 255) for x in v)
+
+
 # ---------------------------------------------------------------- writing
+def _border(a, w):
+    """(the /BS entry, the operator for the line)"""
+    from .paint import DASH
+    if a.get("dash") in DASH:
+        on, off = (round(max(.01, v * w), 3) for v in DASH[a["dash"]])
+        return Dictionary(W=w, S=Name.D, D=Array([on, off])), "[%.3f %.3f] 0 d %d J" % (on, off, 1 if a["dash"] == "dot" else 0)
+    return Dictionary(W=w, S=Name.S), ""
+
+
 def _rgb(c):
     c = c.lstrip("#")
     return [round(int(c[k:k + 2], 16) / 255, 4) for k in (0, 2, 4)]
@@ -222,39 +265,42 @@ def _build(pdf, page, a, m, when):
         paths = [[inv(*p) for p in s] for s in a["paths"] if s]
         pts = [p for s in paths for p in s]
         d.InkList = Array([Array([round(v, 3) for p in s for v in p]) for s in paths])
-        ops = [_f(*col) + " RG %.2f w 1 J 1 j" % w] + [_curve(s) + " S" for s in paths]
-        d.BS = Dictionary(W=w, S=Name.S)
-        if op < 1:
-            res.ExtGState = Dictionary(G0=Dictionary(ca=op, CA=op))
-            ops.insert(0, "/G0 gs")
+        d.BS, dash = _border(a, w)
+        ops = [_f(*col) + " RG %.2f w 1 J 1 j " % w + dash] + [_curve(s) + " S" for s in paths]
     elif kind in ("rect", "ellipse"):
         x0, y0, x1, y1 = a["rect"]
         p, q = inv(x0, y0), inv(x1, y1)
         X0, Y0, X1, Y1 = min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1])
         pts = [(X0, Y0), (X1, Y1)]
-        pre = _f(*col) + " RG %.2f w" % w
+        d.BS, dash = _border(a, w)
+        d.RD = Array([pad] * 4)
+        pre = _f(*col) + " RG %.2f w " % w + dash
+        do = "S"
+        if a.get("fill"):
+            f = _rgb(a["fill"])
+            d.IC = Array(f)
+            pre, do = _f(*f) + " rg " + pre, "B"
         if kind == "rect":
-            ops = [pre, _f(X0, Y0, X1 - X0, Y1 - Y0) + " re S"]
+            ops = [pre, _f(X0, Y0, X1 - X0, Y1 - Y0) + " re " + do]
         else:
             cx, cy, rx, ry, k = (X0 + X1) / 2, (Y0 + Y1) / 2, (X1 - X0) / 2, (Y1 - Y0) / 2, .5523
             ops = [pre, _f(cx + rx, cy) + " m",
                    _f(cx + rx, cy + k * ry, cx + k * rx, cy + ry, cx, cy + ry) + " c",
                    _f(cx - k * rx, cy + ry, cx - rx, cy + k * ry, cx - rx, cy) + " c",
                    _f(cx - rx, cy - k * ry, cx - k * rx, cy - ry, cx, cy - ry) + " c",
-                   _f(cx + k * rx, cy - ry, cx + rx, cy - k * ry, cx + rx, cy) + " c s"]
-        d.BS = Dictionary(W=w, S=Name.S)
+                   _f(cx + k * rx, cy - ry, cx + rx, cy - k * ry, cx + rx, cy) + " c h " + do]
     elif kind in ("line", "arrow"):
         p, q = inv(*a["points"][0]), inv(*a["points"][1])
         d.L = Array([round(v, 3) for v in (*p, *q)])
         d.LE = Array([Name("/None"), Name("/OpenArrow" if kind == "arrow" else "/None")])
-        d.BS = Dictionary(W=w, S=Name.S)
-        ops = [_f(*col) + " RG %.2f w 1 J 1 j" % w, _f(*p) + " m " + _f(*q) + " l S"]
+        d.BS, dash = _border(a, w)
+        ops = [_f(*col) + " RG %.2f w 1 J 1 j " % w + dash, _f(*p) + " m " + _f(*q) + " l S"]
         pts = [p, q]
         if kind == "arrow":
             t, L = math.atan2(q[1] - p[1], q[0] - p[0]), 5 + 3 * w
             h1 = (q[0] - L * math.cos(t - .45), q[1] - L * math.sin(t - .45))
             h2 = (q[0] - L * math.cos(t + .45), q[1] - L * math.sin(t + .45))
-            ops.append(_f(*h1) + " m " + _f(*q) + " l " + _f(*h2) + " l S")
+            ops.append("[] 0 d 1 J " + _f(*h1) + " m " + _f(*q) + " l " + _f(*h2) + " l S")
             pts += [h1, h2]
     elif kind == "note":
         x0, y0, x1, y1 = a["rect"]
@@ -266,7 +312,7 @@ def _build(pdf, page, a, m, when):
         ops = [_f(*col) + " rg .25 .3 .35 RG .7 w", _f(X0 + .5, Y0 + .5, s - 1, s - 1) + " re B",
                "1 w " + " ".join("%s m %s l S" % (_f(X0 + s * .22, Y0 + s * t), _f(X0 + s * u, Y0 + s * t))
                                  for t, u in ((.72, .78), (.5, .78), (.28, .55)))]
-    elif kind in ("text", "image"):
+    elif kind in ("text", "image", "eq"):
         # drawn upright as the page is shown, whatever the page's own rotation
         x0, y0, x1, y1 = a["rect"]
         corners = [inv(x0, y0), inv(x1, y0), inv(x1, y1), inv(x0, y1)]
@@ -280,13 +326,29 @@ def _build(pdf, page, a, m, when):
             d.PGImage = pdf.make_indirect(Stream(pdf, a["png"]))
             res.XObject = Dictionary(I0=_image(pdf, a["png"]))
             ops = ["q", _f(*cm) + " cm", _f(W, 0, 0, H, 0, 0) + " cm /I0 Do Q"]
+        elif kind == "eq":
+            from . import equation
+            d.PGTeX = String(a["tex"])
+            d.Contents = String(a["tex"])                        # other programs can at least show and copy the LaTeX
+            d.PGStyle = Dictionary(Size=round(float(a["size"]), 3))
+            if a.get("fill"):
+                d.PGStyle.Fill = Array(_rgb(a["fill"]))
+            ops = ["q", _f(*cm) + " cm"] + equation.pdf_ops(a, W, H) + ["Q"]
         else:
             size = a.get("size", 12)
             d.Contents = String(a["text"])
-            d.DA = String(_f(*col) + " rg /Helv %.1f Tf" % size)
+            from .textbox import pdf_font
+            d.DA = String(_f(*col) + " rg /%s %.1f Tf" % (pdf_font(a), size))
+            d.Q = {"center": 1, "right": 2}.get(a.get("align"), 0)
+            d.PGStyle = Dictionary(Font=String(a.get("font") or "Inter"), Bold=bool(a.get("bold")), Italic=bool(a.get("italic")), Fixed=bool(a.get("fixed")), Tall=round(float(a.get("tall") or 0), 2))
+            if a.get("fill"):
+                d.PGStyle.Fill = Array(_rgb(a["fill"]))
             del d["/C"]
             res.XObject = Dictionary(T0=_text_form(pdf, a, W, H))
             ops = ["q", _f(*cm) + " cm /T0 Do Q"]
+    if op < 1 and "/ExtGState" not in res and kind != "note":
+        res.ExtGState = Dictionary(G0=Dictionary(ca=op, CA=op))
+        ops.insert(0, "/G0 gs")
     X0, Y0 = min(p[0] for p in pts) - pad, min(p[1] for p in pts) - pad
     X1, Y1 = max(p[0] for p in pts) + pad, max(p[1] for p in pts) + pad
     d.Rect = Array([round(v, 3) for v in (X0, Y0, X1, Y1)])

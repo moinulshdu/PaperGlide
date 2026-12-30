@@ -285,11 +285,27 @@ def safe_name(t):
     return re.sub(r"[\\/:*?\"<>|\n]+", " ", t or "").strip()[:90] or "Numbers"
 
 
+KINDS = "Excel file (*.xlsx);;CSV file (*.csv);;Text file (*.txt)"
+
+
+def ask_path(parent, title, folder, name, kinds=KINDS + ";;Picture (*.png)"):
+    """Where to save; the chosen kind gives the ending when the name has none."""
+    path, kind = QFileDialog.getSaveFileName(parent, title, os.path.join(folder, safe_name(name)), kinds)
+    m = re.search(r"\*(\.\w+)", kind or "")
+    if path and m and os.path.splitext(path)[1].lower() not in (".xlsx", ".csv", ".txt", ".png"):
+        base, n = path, 2
+        path = base + m.group(1)
+        while os.path.exists(path):                               # nobody was asked about replacing this one
+            path, n = "%s (%d)%s" % (base, n, m.group(1)), n + 1
+    return path
+
+
 def write_tables(path, tables):
-    if path.lower().endswith(".csv"):
+    k = path.lower().rsplit(".", 1)[-1]
+    if k in ("csv", "txt"):
         b = io.StringIO()
-        csv.writer(b).writerows([["%.8g" % v if isinstance(v, float) else v for v in r] for r in tables[0][1]])
-        data = b.getvalue().encode("utf-8-sig")
+        csv.writer(b, delimiter="," if k == "csv" else "\t", lineterminator="\r\n" if k == "csv" else "\n").writerows([["%.8g" % v if isinstance(v, float) else v for v in r] for r in tables[0][1]])
+        data = b.getvalue().encode("utf-8-sig" if k == "csv" else "utf-8")
     else:
         data = sheets.xlsx(tables)
     with open(path, "wb") as fh:
@@ -325,7 +341,7 @@ class _Window(QDialog):
     def buttons(self):
         r = QHBoxLayout()
         b = QPushButton("Save\u2026", objectName="primary")
-        b.setToolTip("As an Excel file, a CSV file, or a picture of the plot")
+        b.setToolTip("As an Excel, CSV or text file, or as a picture of the plot")
         b.clicked.connect(self.save)
         r.addWidget(b, 1)
         b = QPushButton("Copy")
@@ -342,7 +358,7 @@ class _Window(QDialog):
         if not t or len(t[0][1]) < 2:
             return self.toast.say("There are no numbers yet.")
         if not path:
-            path, _ = QFileDialog.getSaveFileName(self, "Save", os.path.join(self.win._dir(), safe_name(self.name) + ".xlsx"), "Excel file (*.xlsx);;CSV file (*.csv);;Picture (*.png)")
+            path = ask_path(self, "Save", self.win._dir(), self.name)
         if not path:
             return
         if not os.path.splitext(path)[1]:
@@ -356,67 +372,6 @@ class _Window(QDialog):
             self.toast.say("Saved.")
         except OSError as ex:
             self.toast.say("The file could not be saved: %s" % ex, 6000)
-
-
-# ------------------------------------------------------------------ fitting peaks
-class FitDialog(_Window):
-    def __init__(self, parent, win, name, points, xname="", yname=""):
-        super().__init__(parent, win, "Fit the peaks")
-        self.curve, self.pts = name, sorted((float(a), float(b)) for a, b in points if math.isfinite(a) and math.isfinite(b))
-        self.name = name + " peaks"
-        self.shape, self.base, self.r = "gauss", 1, None
-        self.plot = Plot(self.theme, xname, yname)
-        self.left.addWidget(self.plot)
-        s = self.side
-        s.addWidget(QLabel(name, objectName="head", wordWrap=True))
-        s.addWidget(segmented([("gauss", "Gauss"), ("lorentz", "Lorentz"), ("mixed", "Mixed")], "gauss", lambda k: self.go(shape=k), self.theme))
-        s.addWidget(segmented([(0, "No base"), (1, "Flat"), (2, "Sloped")], 1, lambda k: self.go(base=k), self.theme))
-        r = QHBoxLayout()
-        r.addWidget(QLabel("Number of peaks"))
-        r.addStretch()
-        self.n = QSpinBox(minimum=1, maximum=8)
-        self.n.setAccessibleName("Number of peaks")
-        r.addWidget(self.n)
-        s.addLayout(r)
-        self.out = QTextBrowser()
-        s.addWidget(self.out, 1)
-        self.buttons()
-        self.go(count=0)
-        self.n.valueChanged.connect(lambda k: self.go(count=k))
-
-    def go(self, count=None, shape=None, base=None):
-        self.shape, self.base = shape or self.shape, self.base if base is None else base
-        r = self.r = F.fit(self.pts, self.n.value() if count is None else count, self.shape, self.base)
-        data = dict(name=self.curve, color=paint(1), kind="points", pts=self.pts)
-        if not r:
-            self.plot.show_lines([data])
-            return self.out.setHtml("<b>No fit was found.</b> Try another shape or another number of peaks.")
-        self.n.blockSignals(True)
-        self.n.setValue(len(r["peaks"]))
-        self.n.blockSignals(False)
-        x = np.linspace(self.pts[0][0], self.pts[-1][0], 500)
-        self.x, self.sum = x, F.value(r, self.shape, x)
-        self.each = [r["b0"] + r["b1"] * x + F.shape(p, self.shape, x) for p in r["peaks"]]
-        l = [data]
-        if len(self.each) > 1:
-            l += [dict(name="Peak %d" % (k + 1), color=paint(k + 2), kind="thin", pts=list(zip(x.tolist(), y.tolist()))) for k, y in enumerate(self.each)]
-        self.plot.show_lines(l + [dict(name="Fit", color=paint(0), kind="line", pts=list(zip(x.tolist(), self.sum.tolist())))])
-        h = []
-        for k, p in enumerate(r["peaks"]):
-            h.append("<p><b style='color:%s'>Peak %d at %s</b><br>width at half height %s<br>height %s<br>area %s%s</p>" % (
-                paint(k + 2) if len(self.each) > 1 else paint(0), k + 1, pm(p["at"], p["d_at"]), pm(p["wide"], p["d_wide"]), pm(p["high"], p["d_high"]), g5(p["area"]),
-                "<br>Lorentz share %.0f %%" % (p["part"] * 100) if self.shape == "mixed" else ""))
-        b = "" if not self.base else "<br>Base line %s%s" % (g5(r["b0"]), " + %s \u00b7 x" % g5(r["b1"]) if self.base > 1 else "")
-        self.out.setHtml("".join(h) + "<p>R\u00b2 = %.5f%s</p><p>\u00b1 is the uncertainty of the fit alone, not of reading the graph.</p>" % (r["r2"], b))
-
-    def tables(self):
-        if not self.r:
-            return []
-        a = [["Peak", "Position", "\u00b1 position", "Height", "\u00b1 height", "Width at half height", "\u00b1 width", "Area", "Lorentz share"]]
-        for k, p in enumerate(self.r["peaks"]):
-            a.append([k + 1, p["at"], p["d_at"], p["high"], p["d_high"], p["wide"], p["d_wide"], p["area"], p["part"] if self.shape == "mixed" else float(self.shape == "lorentz")])
-        c = [["x", "fit"] + ["peak %d" % (k + 1) for k in range(len(self.each))]] + [[float(v) for v in q] for q in zip(self.x, self.sum, *self.each)]
-        return [("Peaks", a), ("Fitted curve", c), ("Data", [["x", "y"]] + [list(q) for q in self.pts])]
 
 
 # ------------------------------------------------------------------ curves of several papers
@@ -533,6 +488,7 @@ class CompareWindow(_Window):
             c = self.set["curves"][k]
             if len(c["pts"]) < 8:
                 return self.toast.say("This curve has too few points for a fit.")
+            from .fitwindow import FitDialog
             self._fit = FitDialog(self, self.win, c["name"], c["pts"], c.get("x", ""), c.get("y", ""))
             self._fit.show()
 
@@ -804,7 +760,7 @@ class FieldDialog(QDialog):
         self.plot.setMinimumSize(300, 230)
         s.addWidget(self.plot, 1)
         row = QHBoxLayout()
-        for t, tip, fn in (("Save the cut\u2026", "Excel, CSV or picture", self._save_cut), ("Keep to compare", "For Tools, Compare Curves", self._keep), ("Fit peaks", "Position, height, width and area", self._fit_peaks)):
+        for t, tip, fn in (("Save the cut\u2026", "Excel, CSV, text or picture", self._save_cut), ("Keep to compare", "For Tools, Compare Curves", self._keep), ("Fit curve", "Smooth it, fit a formula or peaks", self._fit_peaks)):
             b = QPushButton(t)
             b.setToolTip(tip)
             b.setStyleSheet("padding: 7px 9px;")
@@ -1001,7 +957,7 @@ class FieldDialog(QDialog):
         if not t:
             return self.toast.say("Make a cut first.")
         if not path:
-            path, _ = QFileDialog.getSaveFileName(self, "Save the cut", os.path.join(self.win._dir(), safe_name("%s cut %s" % (self.paper[:50], self.where)) + ".xlsx"), "Excel file (*.xlsx);;CSV file (*.csv);;Picture (*.png)")
+            path = ask_path(self, "Save the cut", self.win._dir(), "%s cut %s" % (self.paper[:50], self.where))
         if path:
             self._write(path if os.path.splitext(path)[1] else path + ".xlsx", t)
 
@@ -1025,6 +981,7 @@ class FieldDialog(QDialog):
     def _fit_peaks(self):
         if len(self.line) < 8:
             return self.toast.say("This cut has too few points for a fit.")
+        from .fitwindow import FitDialog
         self._fd = FitDialog(self, self.win, "Cut " + self.where, [r[:2] for r in self.line], self.plot.xname, self.plot.yname)
         self._fd.show()
 
@@ -1039,7 +996,7 @@ class FieldDialog(QDialog):
         if not self.d or not all(self.d[k].ready for k in "xyz"):
             return self.toast.say("The numbers of the axes and of the color bar are needed first.")
         if not path:
-            path, _ = QFileDialog.getSaveFileName(self, "Save the whole plot", os.path.join(self.win._dir(), safe_name(self.paper[:60] + " plot") + ".xlsx"), "Excel file (*.xlsx);;CSV file (*.csv)")
+            path = ask_path(self, "Save the whole plot", self.win._dir(), self.paper[:60] + " plot", KINDS)
         if not path:
             return
         x, y, z = self.grid()

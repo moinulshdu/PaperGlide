@@ -24,7 +24,7 @@ from .analysis import DocIndex
 from .settings import folder, write_atomic
 from .store import MB_HOUR, Store
 
-RULES = 1                            # goes up when the reading rules change, so that the lists of sentences are made again
+RULES = 2                            # goes up when the reading rules change, so that the lists of sentences are made again
 KEPT = 1500                          # papers in the list
 MOST = 150                           # longer documents are only prepared when asked
 
@@ -77,27 +77,69 @@ def good_ears(v):
     return out
 
 
+def _record(d, p=None):
+    d = d if isinstance(d, dict) else {}
+    return dict(r=d["r"] if isinstance(d.get("r"), int) else 0, p=(good_ears(d.get("p")) if p is None else p) or {}, h=d["h"] if isinstance(d.get("h"), dict) else {},
+                x=d["x"] if isinstance(d.get("x"), dict) else {})
+
+
 def _hash(t):
     return hashlib.blake2b(t.encode("utf-8", "replace"), digest_size=8).hexdigest() if len(t.strip()) > 20 else ""
 
 
-def heard_lines(pt, spans):
-    """The thin lines beside the text, as rectangles on the page. Lines of text that follow each other make one."""
+def cut(spans, flow):
+    """The parts of the spans that lie in sentences of normal text."""
     out = []
-    if pt is None or not spans:
-        return out
-    for ln in T.lines_of(pt):
-        n = covered(spans, ln.a, ln.b)
-        if n < max(2, .34 * (ln.b - ln.a)):
+    for a, b in spans:
+        for x, y in flow:
+            if min(b, y) - max(a, x) > 1:
+                out = add_span(out, max(a, x), min(b, y))
+    return out
+
+
+def side_lines(pt, spans, flow, away=0):
+    """Straight lines beside the paragraphs, as rectangles on the page. flow: the sentences of normal text; away: 1 for the second kind of line."""
+    if pt is None or not spans or not flow:
+        return []
+    spans = cut(spans, flow)
+    lines = [q for q in T.lines_of(pt) if q.x1 > q.x0 and q.b > q.a]
+    if not spans or not lines:
+        return []
+    body = [q for q in lines if covered(flow, q.a, q.b) * 2 >= q.b - q.a]
+    # columns: long lines of normal text that begin at the same place
+    cols = []                                                    # [x0, x1, how many]
+    for q in sorted(body, key=lambda q: -(q.x1 - q.x0)):
+        if q.x1 - q.x0 < 14 * max(4.0, q.size) and cols:
             continue
-        x0, y0, x1, y1 = (ln.x0, ln.y0, ln.x1, ln.y1)
-        for o in reversed(out[-60:]):
-            if abs(o[0] - x0) < 22 and -2 <= y0 - o[2] < 7 and x0 < o[3]:
-                o[0], o[2], o[3] = min(o[0], x0), max(o[2], y1), max(o[3], x1)
-                break
+        c = next((c for c in cols if min(c[1], q.x1) - max(c[0], q.x0) > .5 * (q.x1 - q.x0)), None)
+        if c is None:
+            cols.append([q.x0, q.x1, [q.x0]])
         else:
-            out.append([x0, y0, y1, x1])
-    return [pt.rect_out((max(1.0, x - 7), y0 + 1, max(2.8, x - 5.2), y1 - 1)) for x, y0, y1, _ in out]
+            c[2].append(q.x0)
+    for c in cols:                                               # an indented first line does not move the line; one that sticks out does not either
+        l = sorted(c[2])
+        c[0] = l[len(l) // 4]
+    col = lambda q: next((k for k, c in enumerate(cols) if c[0] - 14 <= (q.x0 + q.x1) / 2 <= c[1] + 14), None)
+    out = []
+    for k, c in enumerate(cols):
+        mine = [q for q in lines if col(q) == k]
+        inside = set(map(id, body))
+        got = sorted((q for q in mine if id(q) in inside and covered(spans, q.a, q.b) >= max(1, .3 * (q.b - q.a))), key=lambda q: q.y0)
+        # lines that were left out; pieces of a formula inside a line of text do not count
+        rows = [q for q in body if col(q) == k and q.x1 - q.x0 > .25 * (c[1] - c[0])]
+        stop = [q for q in mine if (id(q) not in inside or covered(spans, q.a, q.b) < .3 * (q.b - q.a)) and not any(min(q.y1, r.y1) - max(q.y0, r.y0) > .35 * (q.y1 - q.y0) for r in rows if r is not q and id(r) in inside)]
+        cur = None
+        for q in got:
+            near = cur and q.y0 - cur[1] < 1.15 * max(5.0, q.size)
+            if near and not any(cur[1] - 2 < (r.y0 + r.y1) / 2 < q.y0 + 2 for r in stop):
+                cur[1] = max(cur[1], q.y1)
+            else:
+                if cur and q.y1 <= cur[1]:
+                    continue
+                cur = [q.y0, q.y1]
+                out.append((c[0], cur))
+    x = 5.2 + 3.6 * away
+    return [pt.rect_out((max(.6, x0 - x - 1.8), y0 + .6, max(2.4, x0 - x), y1 - .6)) for x0, (y0, y1) in out if y1 - y0 > 4]
 
 
 def places_of(e, did, rows):
@@ -166,6 +208,7 @@ class Papers(QObject):
         except (OSError, ValueError, AttributeError):
             self.recs = {}
         self.ears, self.scripts, self.share = {}, {}, {}
+        self.flows, self.pages, self._readers = {}, {}, {}
         self.by_doc, self._asked = {}, set()
         self.store = Store()
         self.store.limit = float(self.set["keep_sound"])
@@ -244,6 +287,9 @@ class Papers(QObject):
 
     def closed(self, d):
         self.by_doc.pop(d.id, None)
+        self._readers.pop(d.id, None)
+        for k in [k for k in self.pages if k[0] == d.id]:
+            del self.pages[k]
 
     # ---- files
     def soon(self, pid=None):
@@ -272,16 +318,102 @@ class Papers(QObject):
 
     # ---- what was heard
     def heard_of(self, pid):
-        """{"r": when it was marked as not heard, "p": {page: spans}, "h": {page: what the page is recognized by}}"""
+        """{"r": when it was marked as not heard, "p": {page: spans}, "h": {page: what the page is recognized by}, "m": the same for reading}"""
         if pid not in self.ears:
             d = self._read(pid + ".json")
             p = good_ears(d.get("p"))
-            self.ears[pid] = dict(r=d["r"] if isinstance(d.get("r"), int) else 0, p=p or {}, h=d["h"] if isinstance(d.get("h"), dict) else {}, x=d["x"] if isinstance(d.get("x"), dict) else {})
+            self.ears[pid] = dict(_record(d, p), m=_record(d.get("m")))
         return self.ears[pid]
+
+    def read_of(self, pid):
+        """The same for what was read with the eyes."""
+        return self.heard_of(pid)["m"]
 
     def spans(self, d, i):
         pid = self.pid(d)
         return self.heard_of(pid)["p"].get(str(i), ()) if pid else ()
+
+    def read_spans(self, d, i):
+        pid = self.pid(d)
+        return self.read_of(pid)["p"].get(str(i), ()) if pid else ()
+
+    def flow(self, d, i):
+        """The sentences of normal text on a page [(a, b)], without titles, headings, equations, captions; None while they are looked for."""
+        pid = self.pid(d)
+        if not pid:
+            return None
+        s = self.script(pid)
+        if s.get("l") and s.get("tag") == self.tag() and len(s["l"][0]) > 5:
+            f = self.flows.get(pid)
+            if f is None or f[0] is not s:
+                m = {}
+                for q in s["l"]:
+                    if q[5]:
+                        m.setdefault(q[0], []).append((q[1], q[2]))
+                        if len(q) > 6:                           # it goes on at the next page
+                            m.setdefault(q[6][0], []).append((q[6][1], q[6][2]))
+                f = self.flows[pid] = (s, m)
+            return f[1].get(i, [])
+        f = self.pages.get((d.id, i))
+        if f is not None:
+            return f
+        self.pages[d.id, i] = ()                                 # this page at once, the whole paper afterwards
+        self.look_at(d, i, lambda l: self.changed.emit(pid))
+        return None
+
+    def look_at(self, d, i, done):
+        """Finds the sentences of one page; done([(a, b)])"""
+        from . import speech
+        words, opt = self.win.words(), dict(self.set["read"])
+        pid = self.pid(d)
+
+        def work(e, j):
+            r = self._readers.get(d.id)
+            if r is None:
+                r = self._readers[d.id] = speech.prepare(e, d, opt, words)
+            c = {}
+            l = [(int(q["on"][1]), int(q["on"][2])) for q in (speech.page_script(e, d, r, i - 1, c) if i else ()) if q.get("on") and q.get("plain")]
+            return l + [(int(q["a"]), int(q["b"])) for q in speech.page_script(e, d, r, i, c) if q.get("plain") and q.get("page", i) == i]
+
+        def got(j):
+            self.pages[d.id, i] = j.result or []
+            done(j.result or [])
+            self.worker.count(pid)
+        d.eng.submit(work, E.P_VISIBLE, got)
+
+    def mark_read(self, d, parts, keep=False):
+        """parts: {page: (a, b)} that was selected. The whole sentences are marked, or unmarked when all of them were marked. -> what to give to put_read to undo it, or None"""
+        pid = self.pid(d)
+        if not pid:
+            return None
+        m, hit = self.read_of(pid), []
+        for i, (a, b) in parts.items():
+            hit += [(i, x, y) for x, y in self.flow(d, i) or () if min(b, y) - max(a, x) >= min(2, y - x)]
+        if not hit:
+            return None
+        was = (pid, m["r"], {k: [list(s) for s in v] for k, v in m["p"].items()})
+        off = not keep and all(covered(m["p"].get(str(i), ()), x, y) >= .9 * (y - x) for i, x, y in hit)
+        for i, x, y in hit:
+            k = str(i)
+            if off:
+                m["p"][k] = [s for p, q in m["p"].get(k, []) for s in ([p, min(q, x)], [max(p, y), q]) if s[1] - s[0] > 2]
+                if not m["p"][k]:
+                    del m["p"][k]
+            else:
+                m["p"][k] = add_span(m["p"].get(k, []), x, y)
+            pt = d.texts.get(i)
+            if k not in m["h"] and pt is not None:
+                m["h"][k] = _hash(pt.text)
+        if off:
+            m["r"] = int(time.time() * 1000)                     # so that other devices take it away too
+        self._new(pid)
+        return was
+
+    def put_read(self, was):
+        pid, _, p = was
+        m = self.read_of(pid)
+        m["p"], m["r"] = p, int(time.time() * 1000)
+        self._new(pid)
 
     def played(self, d, it):
         """A sentence was played to its end."""
@@ -292,28 +424,35 @@ class Papers(QObject):
         l = e["p"].get(k, [])
         if covered(l, it["a"], it["b"]) >= it["b"] - it["a"]:
             return
-        e["p"][k] = add_span(l, int(it["a"]), int(it["b"]))
-        if k not in e["h"]:
-            pt = d.texts.get(it["page"])
-            if pt is not None:
+        for i, a, b in [(it["page"], it["a"], it["b"])] + ([it["on"]] if it.get("on") else []):
+            k = str(i)
+            e["p"][k] = add_span(e["p"].get(k, []), int(a), int(b))
+            pt = d.texts.get(i)
+            if k not in e["h"] and pt is not None:
                 e["h"][k] = _hash(pt.text)
         self._new(pid)
 
     def _new(self, pid):
         self.share.pop(pid, None)
+        self.share.pop((pid, "m"), None)
         r = self.recs.get(pid)
         if r is not None:
             r["heard"] = round(self.heard_share(pid), 4)
+            r["read"] = round(self.read_share(pid), 4)
         self.soon(pid)
         self.changed.emit(pid)
 
     def unhear(self, pid):
-        self.ears[pid] = dict(r=int(time.time() * 1000), p={}, h={}, x={})
+        self.heard_of(pid).update(r=int(time.time() * 1000), p={}, h={}, x={})
         self._new(pid)
 
-    def merge(self, pid, r, p):
-        """What another device heard. True when something is new here."""
-        e = self.heard_of(pid)
+    def unread(self, pid):
+        self.read_of(pid).update(r=int(time.time() * 1000), p={}, h={}, x={})
+        self._new(pid)
+
+    def merge(self, pid, r, p, read=False):
+        """What was heard or read on another device. True when something is new here."""
+        e = self.read_of(pid) if read else self.heard_of(pid)
         if r < e["r"]:
             return False
         q = p if r > e["r"] else union(e["p"], p)
@@ -330,9 +469,16 @@ class Papers(QObject):
             return
         e = self.heard_of(pid)
         self.scripts.pop(pid, None)
-        old = dict(e["x"])
-        old.update({e["h"][k]: v for k, v in e["p"].items() if e["h"].get(k)})
-        if not old:
+        self.flows.pop(pid, None)
+        self._readers.pop(d.id, None)
+        for k in [k for k in self.pages if k[0] == d.id]:
+            del self.pages[k]
+        olds = []
+        for q in (e, e["m"]):
+            old = dict(q["x"])
+            old.update({q["h"][k]: v for k, v in q["p"].items() if q["h"].get(k)})
+            olds.append((q, old))
+        if not any(o for _, o in olds):
             return
         n = d.n
 
@@ -340,9 +486,10 @@ class Papers(QObject):
             if j.error is not None:
                 return
             now = {h: i for i, h in reversed(list(enumerate(j.result))) if h}
-            e["p"] = {str(now[h]): v for h, v in old.items() if h in now}
-            e["h"] = {str(now[h]): h for h in old if h in now}
-            e["x"] = {h: v for h, v in old.items() if h not in now}
+            for q, old in olds:
+                q["p"] = {str(now[h]): v for h, v in old.items() if h in now}
+                q["h"] = {str(now[h]): h for h in old if h in now}
+                q["x"] = {h: v for h, v in old.items() if h not in now}
             self._new(pid)
         d.eng.submit(lambda e_, j: [_hash(e_.text(d.id, i).text) for i in range(min(n, 2000))], E.P_INDEX, done)
 
@@ -364,6 +511,7 @@ class Papers(QObject):
     def put_script(self, pid, s):
         self.scripts[pid] = s
         self.share.pop(pid, None)
+        self.share.pop((pid, "m"), None)
         try:
             write_atomic(os.path.join(self.dir, pid + ".script.json"), json.dumps(s, separators=(",", ":")))
         except OSError:
@@ -372,18 +520,29 @@ class Papers(QObject):
     # ---- numbers for the lists
     def heard_share(self, pid):
         if pid not in self.share:
-            p = self.heard_of(pid)["p"]
-            if not p:
-                self.share[pid] = 0.0
-            else:
-                l = self.script(pid).get("l")
-                if l:
-                    all_ = sum(q[3] for q in l)
-                    s = sum(q[3] for q in l if was_heard(p.get(str(q[0]), ()), q[1], q[2])) / max(1, all_)
-                else:                                            # not counted yet: about 1.12 letters are said for each one, 270 seconds a page
-                    s = sum(b - a for v in p.values() for a, b in v) * 1.05 / 15.2 / max(270.0, 270.0 * self.recs.get(pid, {}).get("pages", 1))
-                self.share[pid] = 1.0 if s > .985 else s
+            self.share[pid] = self._share(pid, self.heard_of(pid)["p"])
         return self.share[pid]
+
+    def read_share(self, pid):
+        if (pid, "m") not in self.share:
+            self.share[pid, "m"] = self._share(pid, self.read_of(pid)["p"])
+        return self.share[pid, "m"]
+
+    @staticmethod
+    def _plain(l):
+        """Normal text only; titles, headings, captions and equations do not count."""
+        q = [x for x in l or () if len(x) > 5 and x[5]]
+        return q or l or []
+
+    def _share(self, pid, p):
+        if not p:
+            return 0.0
+        l = self._plain(self.script(pid).get("l"))
+        if l:
+            s = sum(q[3] for q in l if was_heard(p.get(str(q[0]), ()), q[1], q[2])) / max(1, sum(q[3] for q in l))
+        else:                                                    # not counted yet: about 1.12 letters are said for each one, 270 seconds a page
+            s = sum(b - a for v in p.values() for a, b in v) * 1.05 / 15.2 / max(270.0, 270.0 * self.recs.get(pid, {}).get("pages", 1))
+        return 1.0 if s > .985 else s
 
     def ready(self, pid):
         """How much of the sound is kept, 0 to 1, for the chosen voice."""
@@ -405,10 +564,10 @@ class Papers(QObject):
         l = self.script(pid).get("l")
         return sum(q[3] for q in l) if l else 270.0 * self.recs.get(pid, {}).get("pages", 1)
 
-    def by_section(self, pid, places):
+    def by_section(self, pid, places, read=False):
         """places: [(page, first character, title, level)] in their order -> for each: 0 to 1, or None when it is not known."""
-        l = self.script(pid).get("l")
-        p = self.heard_of(pid)["p"]
+        l = self._plain(self.script(pid).get("l"))
+        p = (self.read_of(pid) if read else self.heard_of(pid))["p"]
         if not l or not p:
             return [None] * len(places)
         q = [((x[0], x[1]), x[3], x[3] if was_heard(p.get(str(x[0]), ()), x[1], x[2]) else 0.0) for x in l]
@@ -501,8 +660,7 @@ class Preparer(QObject):
 
     def count(self, pid):
         """Only finds the sentences of a paper, so that its numbers are right."""
-        from . import voice
-        if pid and voice.available() and self.p.script(pid).get("tag") != self.p.tag():
+        if pid and self.p.script(pid).get("tag") != self.p.tag():
             self.jobs.add(pid)
             self.look()
 
@@ -639,8 +797,9 @@ class Preparer(QObject):
             if own is not None:
                 win.eng.submit(lambda e, j: e.drop(own.id), E.P_INDEX)
         said = [(q["say"], pace(q)) for q in items]
-        keys = [speech._voice.key(s, voice, p) for s, p in said]
-        s = dict(tag=tag, n=doc.n, l=[[q["page"], int(q["a"]), int(q["b"]), round(seconds(q["say"]), 2), q["at"]] for q in items], keys={voice: keys})
+        from . import voice as V
+        keys = [speech._voice.key(s, voice, p) for s, p in said] if V.available() else []
+        s = dict(tag=tag, n=doc.n, l=[[q["page"], int(q["a"]), int(q["b"]), round(seconds(q["say"]), 2), q["at"], int(bool(q.get("plain")))] + ([list(map(int, q["on"]))] if q.get("on") else []) for q in items], keys={voice: keys} if keys else {})
         self.p.main(lambda: (self.p.put_script(pid, s), self.p.changed.emit(pid)))
         return list(zip(said, keys, (q[3] for q in s["l"])))
 

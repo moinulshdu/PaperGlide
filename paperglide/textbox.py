@@ -5,20 +5,47 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMarginsF, QRectF, QS
 from PySide6.QtGui import QAbstractTextDocumentLayout, QColor, QFont, QPageSize, QPainter, QPalette, QPdfWriter, QTextDocument, QTextOption
 
 PAD = 2.0
+# name in the lists: (font that comes with PaperGlide and has the same letter widths, names in a PDF: plain, bold, italic, both)
+FONTS = {"Helvetica": ("Liberation Sans", ("Helv", "HeBo", "HeOb", "HeBO")), "Times": ("Liberation Serif", ("TiRo", "TiBo", "TiIt", "TiBI")),
+         "Courier": ("Liberation Mono", ("Cour", "CoBo", "CoOb", "CoBO")), "Inter": ("Inter", ("Helv", "HeBo", "HeOb", "HeBO"))}
+ALIGN = {"left": Qt.AlignmentFlag.AlignLeft, "center": Qt.AlignmentFlag.AlignHCenter, "right": Qt.AlignmentFlag.AlignRight}
+STYLE = ("font", "bold", "italic", "align", "size")
 
 
-def document(text, size, width=None):
-    """A text document measured in points (1 unit = 1/72 inch)."""
-    doc = QTextDocument()
-    f = QFont("Inter")
-    f.setPixelSize(100)
-    f.setPointSizeF(size)
+def family(name):
+    return FONTS.get(name, FONTS["Inter"])[0]
+
+
+def style(a):
+    """What decides the shape of the letters. Text from before 1.6.1 has no font: it was Inter."""
+    return dict(font=a.get("font") or "Inter", bold=bool(a.get("bold")), italic=bool(a.get("italic")), align=a.get("align") or "left", size=float(a.get("size", 12)))
+
+
+def pdf_font(a):
+    s = style(a)
+    return FONTS.get(s["font"], FONTS["Inter"])[1][s["bold"] + 2 * s["italic"]]
+
+
+def qfont(s):
+    f = QFont(family(s["font"]))
+    f.setBold(s["bold"])
+    f.setItalic(s["italic"])
     f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    return f
+
+
+def document(text, s, width=None):
+    """A text document measured in points (1 unit = 1/72 inch). s: what style() gives."""
+    doc = QTextDocument()
+    f = qfont(s)
+    f.setPixelSize(100)
+    f.setPointSizeF(s["size"])
     doc.setDefaultFont(f)
     doc.setDocumentMargin(PAD)
     doc.setUseDesignMetrics(True)
     opt = QTextOption()
-    opt.setWrapMode(QTextOption.WrapMode.WordWrap if width else QTextOption.WrapMode.NoWrap)
+    opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere if width else QTextOption.WrapMode.NoWrap)
+    opt.setAlignment(ALIGN.get(s["align"], ALIGN["left"]))
     doc.setDefaultTextOption(opt)
     doc.setPlainText(text)
     return doc
@@ -36,24 +63,40 @@ def _device(dpi):
 _DEV = None
 
 
-def layout(text, size, width=None):
+def layout(text, s, width=None):
     global _DEV
     if _DEV is None:
         _DEV = _device(72)
-    doc = document(text, size, width)
+    doc = document(text, s, width)
     doc.documentLayout().setPaintDevice(_DEV)
     doc.setTextWidth(width if width else -1)
     return doc
 
 
-def measure(text, size, width=None):
-    s = layout(text, size, width).size()
-    return max(12.0, s.width()), max(size * 1.2, s.height())
+def measure(text, a, width=None):
+    """-> (width, height) of the text of a box; a: the box or its style"""
+    s = style(a)
+    z = layout(text, s, width).size()
+    return max(12.0, z.width()), max(s["size"] * 1.2, z.height())
+
+
+def fitted(a, **kw):
+    """The rectangle of a text box after a change: as wide as it was, and high enough for its text."""
+    b = dict(a, **kw)
+    x0, y0, x1, _ = b["rect"]
+    w = x1 - x0
+    if not b.get("fixed"):                                       # never made wider or narrower by hand: as wide as its longest line
+        w = measure(b["text"], b)[0] + 1
+        if b.get("room"):
+            w = min(w, b["room"])
+    return (x0, y0, x0 + w, y0 + max(measure(b["text"], b, w)[1], b.get("tall") or 0))
 
 
 def paint(p: QPainter, a, rect: QRectF, scale, color=None):
     """Draw at rect.topLeft with scale pixels per point."""
-    doc = layout(a["text"], a.get("size", 12), a["rect"][2] - a["rect"][0] + .5)
+    if a.get("fill"):
+        p.fillRect(rect, QColor(a["fill"]))
+    doc = layout(a["text"], style(a), a["rect"][2] - a["rect"][0] + .5)
     p.save()
     p.translate(rect.topLeft())
     p.scale(scale, scale)

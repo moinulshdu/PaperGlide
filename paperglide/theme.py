@@ -5,18 +5,19 @@ from PySide6.QtGui import QColor
 
 LIGHT = dict(bg="#ffffff", strip="#e3e8eb", panel="#f4f7f8", canvas="#edf0f2", line="#d3dade", ink="#1b2430", soft="#4f5c67",
              icon="#33404b", field="#ecf0f2", accent="#0b5f66", on="#d5ebec", onink="#0b4f55", accentink="#ffffff", hover="#e9eef0",
-             sel="#8fc3f3", card="#ffffff", bad="#b42318", seg="#ffffff")
+             sel="#8fc3f3", card="#ffffff", bad="#b42318", seg="#ffffff", violet="#e9e1f8")
 SEPIA = dict(LIGHT, bg="#fbf7ee", strip="#e9e1d0", panel="#f6f0e3", canvas="#ece4d4", line="#d9cfba", field="#f0e8d8", hover="#eee6d5",
              card="#fffaf0", seg="#fffaf0", on="#d9e6dc")
 NIGHT = dict(bg="#1a2127", strip="#12181d", panel="#1e262c", canvas="#12181d", line="#37424a", ink="#e6ebee", soft="#b4bfc6",
              icon="#d3dbe0", field="#2a343b", accent="#8fd3d8", on="#27474b", onink="#bfe9ec", accentink="#0b2f33", hover="#2a343b",
-             sel="#2f6ea5", card="#2a343b", bad="#ff9b8a", seg="#3d5a61")
+             sel="#2f6ea5", card="#2a343b", bad="#ff9b8a", seg="#3d5a61", violet="#3b3256")
 THEMES = {"light": LIGHT, "sepia": SEPIA, "night": NIGHT}
 PAGE = {"light": QColor("#ffffff"), "sepia": QColor("#f8efda"), "night": QColor("#1e262c")}
 
 
 def sheet(t):
     t = dict(t, check=(Path(__file__).resolve().parent / "assets" / "check.svg").as_posix())
+    t["chev"] = (Path(__file__).resolve().parent / "assets" / ("chev-night.svg" if t["bg"] == NIGHT["bg"] else "chev-light.svg")).as_posix()
     return """
 * {{ font-family: Inter, "Segoe UI", "SF Pro Text", "Helvetica Neue", sans-serif; font-size: 13px; color: {ink}; }}
 QMainWindow, QDialog, #root, #toolbar, #options {{ background: {bg}; }}
@@ -35,6 +36,7 @@ QToolButton {{ border: 0; border-radius: 9px; background: transparent; padding: 
 QToolButton:hover {{ background: {hover}; }}
 QToolButton:checked {{ background: {on}; }}
 QToolButton#tool:checked {{ background: {accent}; }}
+QToolButton#readb:checked {{ background: {violet}; }}
 QToolButton#segb:checked {{ background: {seg}; }}
 QToolButton::menu-indicator {{ image: none; }}
 QToolButton:focus, QPushButton:focus {{ outline: none; border: 2px solid {accent}; }}
@@ -53,7 +55,13 @@ QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleS
 #panel QLineEdit, #side QLineEdit {{ background: {card}; }}
 QTreeWidget QLineEdit {{ padding: 0 4px; border-radius: 5px; border: 1px solid {accent}; background: {card}; }}
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; border: 0; }}
-QComboBox::drop-down {{ border: 0; width: 22px; }}
+QComboBox {{ padding-right: 4px; }}
+QComboBox::drop-down {{ border: 0; width: 26px; }}
+QComboBox::down-arrow {{ image: url({chev}); width: 14px; height: 14px; }}
+#popup QComboBox, #options QComboBox {{ padding: 4px 2px 4px 9px; }}
+#popup QComboBox::drop-down, #options QComboBox::drop-down {{ width: 20px; }}
+#popup QComboBox QLineEdit, #options QComboBox QLineEdit {{ padding: 0; border: 0; background: transparent; }}
+#popup QToolButton::menu-indicator, #options QToolButton::menu-indicator {{ image: none; }}
 QComboBox QAbstractItemView {{ background: {card}; border: 1px solid {line}; selection-background-color: {on}; selection-color: {ink}; }}
 QMenu {{ background: {card}; border: 1px solid {line}; border-radius: 10px; padding: 6px; }}
 QMenu::item {{ padding: 7px 26px 7px 14px; border-radius: 7px; }}

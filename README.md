@@ -29,15 +29,15 @@ macOS 15 or newer is needed. The installers are not signed with a paid certifica
 - **Exact selection.** Start and end anywhere in a line. Copy as text, or as an image at 300, 600 or 1200 dpi, or as a vector PDF.
 - **Split view**, side by side or one above the other, with the same PDF or two different ones.
 - **Jump and come back.** Click "Fig. 2" or "Eq. (3)" to go there, or point at it for a preview. **Back to page …** returns to the exact spot.
-- **Markup:** highlight, underline, strike through, text, notes, pen, shapes, signatures and forms, saved as standard PDF annotations.
+- **Markup:** highlight, underline, strike through, text, notes, equations (LaTeX), pen, shapes, signatures and forms, saved as standard PDF annotations.
 - **Many PDFs:** tabs at the top, left or right, named groups, and search in all open PDFs.
 - **Read Aloud for science.** A natural voice that skips citation numbers, says abbreviations in full, and reads units, formulas and equations in words. Long equations are described, figures appear while their captions are read, and a paper goes on where you stopped. Save a paper as an MP3 for your phone.
-- **You see what you heard:** a thin line beside every sentence, and a percentage for each section and paper. Whole papers can be prepared in advance, so listening starts at once.
+- **You see what you heard:** a thin line beside each paragraph, and a percentage for each section and paper. You can mark what you read yourself, too. Whole papers can be prepared in advance, so listening starts at once.
 - **Citations as cards:** click [12] or a raised number and read the reference without leaving the page. Open it online, in Google Scholar, or as your own PDF.
 - **Quick listen and listening list.** Hear only abstract, captions and conclusions, or several papers in a row.
 - **Word libraries.** Let it look through your papers for the terms it is not sure of, correct them by ear, and share the list as one small file.
 - **Contents for every PDF:** make your own sections and bookmarks and save them in the file.
-- **Graph reader:** axes and curves are read automatically, you correct what is wrong, and the data goes to Excel. Contour plots and heat maps with a color bar too. Fit peaks, and compare curves from different papers.
+- **Graph reader:** axes and curves are read automatically, you correct what is wrong, and the data goes to Excel, CSV or text files. Contour plots and heat maps with a color bar too. Smooth or fit curves on top of the original graph, get evenly spaced points, and compare curves from different papers.
 - **Research tools:** figure and equation list, measuring from a scale bar with a size histogram, table copy, notes to Word, BibTeX.
 - **Compare two versions** of a PDF word by word, and collect the notes of many papers in one Excel table.
 - **Print window** with a live preview: several pages on a side, both sides, cut-off margins, without the reference pages, or as a PDF.

@@ -6,7 +6,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF
 
-from . import textbox
+from . import equation, textbox
 
 _png = {}
 
@@ -67,7 +67,7 @@ def hits(a, x, y, tol=3.0):
                 if math.hypot(x0 + u * (x1 - x0) - x, y0 + u * (y1 - y0) - y) < t:
                     return True
         return False
-    if k in ("rect", "ellipse"):
+    if k in ("rect", "ellipse") and not a.get("fill"):
         t = tol + a.get("width", 1.5)
         if k == "rect":
             return not (b[0] + t < x < b[2] - t and b[1] + t < y < b[3] - t)
@@ -85,6 +85,28 @@ def shift(a, dx, dy):
         return dict(points=[(p[0] + dx, p[1] + dy) for p in a["points"]])
     r = a["rect"]
     return dict(rect=(r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy))
+
+
+DASH = {"dash": (4.0, 3.0), "dot": (.01, 2.4)}                   # in line widths
+
+
+def pen_of(a, c, w, cap):
+    q = QPen(c, w, Qt.PenStyle.SolidLine, cap, Qt.PenJoinStyle.RoundJoin if cap == Qt.PenCapStyle.RoundCap else Qt.PenJoinStyle.MiterJoin)
+    if a.get("dash") in DASH:
+        q.setDashPattern(DASH[a["dash"]])
+        q.setCapStyle(Qt.PenCapStyle.RoundCap if a["dash"] == "dot" else Qt.PenCapStyle.FlatCap)
+    return q
+
+
+def scaled(a, r):
+    """A piece of markup in another rectangle."""
+    if a["kind"] != "ink":
+        return dict(rect=r)
+    pts = [p for s in a["paths"] for p in s]
+    x0, y0, x1, y1 = min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)
+    w = a.get("width", 1.5) / 2 + 1
+    kx, ky = max(.5, r[2] - r[0] - 2 * w) / max(.5, x1 - x0), max(.5, r[3] - r[1] - 2 * w) / max(.5, y1 - y0)
+    return dict(paths=[[(r[0] + w + (x - x0) * kx, r[1] + w + (y - y0) * ky) for x, y in s] for s in a["paths"]])
 
 
 def draw(p: QPainter, a, ox, oy, z, night=False):
@@ -120,19 +142,22 @@ def draw(p: QPainter, a, ox, oy, z, night=False):
                 y = q[3] - (q[3] - q[1]) * (.06 if k == "underline" else .42)
                 p.drawLine(P(q[0], y), P(q[2], y))
     elif k == "ink":
-        p.setPen(QPen(c, w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setPen(pen_of(a, c, w, Qt.PenCapStyle.RoundCap))
         for s in a["paths"]:
             if s:
                 p.drawPath(smooth([P(*q) for q in s]))
     elif k in ("rect", "ellipse"):
-        p.setPen(QPen(c, w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin))
+        p.setPen(pen_of(a, c, w, Qt.PenCapStyle.SquareCap))
+        if a.get("fill"):
+            p.setBrush(QColor(a["fill"]))
         (p.drawRect if k == "rect" else p.drawEllipse)(R(a["rect"]))
     elif k in ("line", "arrow"):
-        p.setPen(QPen(c, w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setPen(pen_of(a, c, w, Qt.PenCapStyle.RoundCap))
         s, e = P(*a["points"][0]), P(*a["points"][1])
         p.drawLine(s, e)
         if k == "arrow":
             t, L = math.atan2(e.y() - s.y(), e.x() - s.x()), (5 + 3 * a.get("width", 1.5)) * z
+            p.setPen(QPen(c, w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             p.drawPolyline(QPolygonF([e - QPointF(L * math.cos(t - .45), L * math.sin(t - .45)), e,
                                       e - QPointF(L * math.cos(t + .45), L * math.sin(t + .45))]))
     elif k == "note":
@@ -144,7 +169,10 @@ def draw(p: QPainter, a, ox, oy, z, night=False):
         for t, u in ((.28, .78), (.5, .78), (.72, .55)):
             p.drawLine(QPointF(r.x() + s * .22, r.y() + s * t), QPointF(r.x() + s * u, r.y() + s * t))
     elif k == "text":
-        textbox.paint(p, a, R(a["rect"]), z, c)
+        textbox.paint(p, a, R(a["rect"]), z, a["color"] if a.get("fill") else c)
+    elif k == "eq":
+        r = R(a["rect"])
+        equation.draw(p, a["tex"], a["size"], r.topLeft(), z, a["color"] if a.get("fill") else c, a.get("fill"))
     elif k == "image":
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         im = image_of(a)

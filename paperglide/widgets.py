@@ -1,7 +1,7 @@
 """Small building blocks of the window."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QSizePolicy, QSpinBox,
                                QTabBar, QToolButton, QVBoxLayout, QWidget)
@@ -178,8 +178,8 @@ class SelectionBar(QFrame):
 
 
 class AnnotBar(QFrame):
-    """Colour, note and delete for one piece of markup."""
-    recolor = Signal(str)
+    """The look, the note and the bin for one piece of markup."""
+    style = Signal(str, object)
     remove = Signal()
     note = Signal(str)
 
@@ -188,37 +188,42 @@ class AnnotBar(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 10)
         lay.setSpacing(8)
-        row = QHBoxLayout()
-        row.setSpacing(4)
-        self.sw = Swatches(custom=False)
-        self.sw.picked.connect(self.recolor)
-        row.addWidget(self.sw)
-        row.addStretch()
-        self.b_del = tool_button("trash", "Delete (Del)", theme, size=32)
-        self.b_del.clicked.connect(self.remove)
-        row.addWidget(self.b_del)
-        lay.addLayout(row)
+        from .stylebar import StyleBar
+        self.look = StyleBar(theme, 2, True)
+        self.look.changed.connect(self.style)
+        self.look.remove.connect(self.remove)
+        lay.addWidget(self.look)
         self.edit = QPlainTextEdit()
         self.edit.setPlaceholderText("Add a note")
         self.edit.setAccessibleName("Note")
         self.edit.setFixedHeight(74)
         lay.addWidget(self.edit)
         self.setCursor(Qt.CursorShape.ArrowCursor)
-        self.setFixedWidth(312)
         self.aid = None
         self.hide()
 
     def load(self, a):
-        if self.aid == a["id"]:
-            return
+        self.look.load(a["kind"], a)
+        if self.aid == a["id"] and a["id"]:
+            self.edit.setVisible(a["kind"] not in ("text", "image", "eq"))
+            return self._fit()
         self.flush()
         self.aid = a["id"]
-        self.sw.set(a["color"])
-        self.sw.setVisible(a["kind"] != "image")
-        self.edit.setVisible(a["kind"] not in ("text", "image"))
+        self.edit.setVisible(a["kind"] not in ("text", "image", "eq"))
         self.edit.setPlainText(a.get("note", ""))
         self._old = a.get("note", "")
+        self._fit()
+
+    def _fit(self):
+        self.layout().activate()
+        self.look.adjustSize()
         self.adjustSize()
+
+    def mousePressEvent(self, e):                                # a click between two buttons is not a click on the page
+        e.accept()
+
+    def mouseReleaseEvent(self, e):
+        e.accept()
 
     def flush(self):
         if self.aid and self.edit.toPlainText() != self._old:
@@ -319,11 +324,68 @@ class TabStrip(QTabBar):
                 p.drawRoundedRect(q.adjusted(1, 1, -1, -1), 9, 9)
 
 
+class _Name(QLabel):
+    """The name of the PDF above the page: a click opens the panel to rename or move it."""
+    clicked = Signal()
+
+    def __init__(self, theme):
+        super().__init__(objectName="head")
+        self.theme, self.over = theme, False
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setAccessibleName("Name of the PDF. Press Enter to rename or move it.")
+
+    def _wide(self):
+        f = self.font()
+        f.setWeight(f.Weight.DemiBold)
+        return QFontMetrics(f).horizontalAdvance(self.text()) if self.text() else 0
+
+    def _on(self, e):
+        return bool(self.text()) and e.position().x() < self._wide() + 24
+
+    def mouseMoveEvent(self, e):
+        o = self._on(e)
+        if o != self.over:
+            self.over = o
+            self.setCursor(Qt.CursorShape.PointingHandCursor if o else Qt.CursorShape.ArrowCursor)
+            self.update()
+
+    def leaveEvent(self, e):
+        self.over = False
+        self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self._on(e):
+            return self.clicked.emit()
+        super().mousePressEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self.text():
+            return self.clicked.emit()
+        super().keyPressEvent(e)
+
+    def paintEvent(self, e):
+        t = THEMES[self.theme]
+        if self.text() and (self.over or self.hasFocus()):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(t["hover"]))
+            p.drawRoundedRect(QRectF(-6, 4, self._wide() + 32, self.height() - 8), 7, 7)
+            p.end()
+        super().paintEvent(e)
+        if self.text():
+            p = QPainter(self)
+            p.drawPixmap(QPointF(self._wide() + 5, self.height() / 2 - 6), icons.pixmap("chev", t["ink"] if self.over else t["soft"], 13))
+            p.end()
+
+
 class PaneHead(QFrame):
     """Title, page and zoom above each view."""
     goPage = Signal(int)
     zoom = Signal(object)
     close = Signal()
+    named = Signal()
 
     def __init__(self, theme):
         super().__init__(objectName="panehead")
@@ -331,7 +393,8 @@ class PaneHead(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(14, 3, 6, 0)
         lay.setSpacing(5)
-        self.title = QLabel(objectName="head")
+        self.title = _Name(theme)
+        self.title.clicked.connect(self.named)
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         lay.addWidget(self.title, 1)
         self.page = QLineEdit()
@@ -391,16 +454,52 @@ class PaneHead(QFrame):
 
     def set_title(self, t):
         self._t = t
-        self.title.setToolTip(t)
+        self.title.setToolTip(t + "\nClick to rename or move the file" if t else "")
         self._elide()
 
     def _elide(self):
         f = self.title.font()
         f.setWeight(f.Weight.DemiBold)
-        self.title.setText(QFontMetrics(f).elidedText(getattr(self, "_t", ""), Qt.TextElideMode.ElideRight, max(20, self.title.width() - 4)))
+        self.title.setText(QFontMetrics(f).elidedText(getattr(self, "_t", ""), Qt.TextElideMode.ElideRight, max(20, self.title.width() - 26)))
 
     def showEvent(self, e):
         QTimer.singleShot(0, self._elide)
+
+
+class ToolRow(QFrame):
+    """The top bar: its buttons move closer together before anything is squeezed or cut off."""
+
+    def event(self, e):
+        r = super().event(e)
+        if e.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest, QEvent.Type.Show):
+            self.fit()
+        return r
+
+    def fit(self):
+        lay = self.layout()
+        if lay is None:
+            return
+        n = other = gaps = 0
+        l = []
+        for k in range(lay.count()):
+            w = lay.itemAt(k).widget()
+            if w is None or w.isHidden():
+                continue
+            gaps += 1
+            if isinstance(w, QToolButton):
+                l.append(w)
+            else:
+                other += w.sizeHint().width() if w.minimumWidth() == 0 else w.minimumWidth()
+        if not l:
+            return
+        room = self.width() - lay.contentsMargins().left() - lay.contentsMargins().right() - other
+        sp = 3 if room - (gaps + 2) * 3 >= 32 * len(l) else 0
+        n = max(26, min(38, (room - (gaps + 2) * sp) // len(l)))
+        if lay.spacing() != sp:
+            lay.setSpacing(sp)
+        for w in l:
+            if w.width() != n or w.maximumWidth() != n:
+                w.setFixedWidth(n)
 
 
 def segmented(items, current, fn, theme=None):

@@ -65,13 +65,13 @@ def graph_tables(g, measures):
     g: [(name, [(x, y)])]; measures: [dict]; -> (data rows, measurement rows)
     """
     head, n = [], max([len(d) for _, d in g] + [0])
-    for name, _ in g:
-        head += [name + " x", name + " y"]
+    for name, d in g:
+        head += [name + " x", name + " y"] + ([name + " y low", name + " y high"] if d and len(d[0]) > 2 else [])
     rows = [head]
     for k in range(n):
         r = []
         for _, d in g:
-            r += list(d[k]) if k < len(d) else ["", ""]
+            r += list(d[k]) if k < len(d) else [""] * (len(d[0]) if d else 2)
         rows.append(r)
     m = [["Curve", "Points", "Highest point x", "Highest point y", "Width at half height", "Area under the curve", "Lowest y"]]
     for (name, _), q in zip(g, measures):

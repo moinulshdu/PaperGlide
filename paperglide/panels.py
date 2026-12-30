@@ -75,6 +75,7 @@ class Contents(Panel):
         self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(1, self.tree.header().ResizeMode.ResizeToContents)
         self.tree.header().setMinimumSectionSize(20)
+        self.tree.setItemDelegate(PageDelegate(self))
         self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.tree.itemClicked.connect(self._click)
@@ -228,10 +229,13 @@ class Contents(Panel):
         self.fill()
 
     def _share(self, it, title, page, f):
-        """How much of a section was heard stands before its page number."""
-        n = "" if f is None or f <= .004 else "\u2713" if f > .97 else "%d %%" % max(1, int(f * 100))
-        it.setText(1, "%s   %d" % (n, page + 1) if n else str(page + 1))
-        it.setToolTip(0, title + ("\nHeard" if n == "\u2713" else "\n%s heard" % n if n else ""))
+        """How much of a section was read and heard stands below its title."""
+        say = lambda x: "" if x is None or x <= .004 else "\u2713" if x > .97 else "%d %%" % max(1, int(x * 100))
+        read, heard = map(say, f or (None, None))
+        it.setText(1, str(page + 1))
+        it.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        it.setData(1, ROLE + 5, [(k, n) for k, n in (("book", read), ("phones", heard)) if n])
+        it.setToolTip(0, "\n".join([title] + [(w if n == "\u2713" else "%s %s" % (n, w.lower())) for w, n in (("Read", read), ("Heard", heard)) if n]))
 
     def fill(self):
         d = self.doc
@@ -534,7 +538,7 @@ class _ThumbList(QListWidget):
 
 # ---------------------------------------------------------------- cards of text (notes)
 KIND = {"highlight": "Highlight", "underline": "Underline", "squiggly": "Wavy underline", "strike": "Strikethrough", "ink": "Drawing", "rect": "Box",
-        "ellipse": "Ellipse", "line": "Line", "arrow": "Arrow", "note": "Note", "text": "Text", "image": "Signature or picture"}
+        "ellipse": "Ellipse", "line": "Line", "arrow": "Arrow", "note": "Note", "text": "Text", "image": "Signature or picture", "eq": "Equation"}
 
 
 class NoteDelegate(QStyledItemDelegate):
@@ -559,7 +563,7 @@ class NoteDelegate(QStyledItemDelegate):
     @staticmethod
     def _txt(a, k):
         if k == "quote":
-            return (a.get("quote") or (a.get("text") if a["kind"] == "text" else "") or "").strip()
+            return (a.get("quote") or (a.get("text") if a["kind"] == "text" else a.get("tex") if a["kind"] == "eq" else "") or "").strip()
         return (a.get("note") or "").strip()
 
     def paint(self, p, o, ix):
@@ -912,6 +916,38 @@ class Search(Panel):
 GROUP_COLORS = ("#1d5fb4", "#c2410c", "#b7791f", "#0b7a55", "#8b4bb8", "#c0327a")
 
 
+class PageDelegate(QStyledItemDelegate):
+    """A section with its page number; what was read and heard stands on a line of its own below the title."""
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.p = panel
+
+    def _list(self, ix):
+        return [(k, n, "", False) for k, n in ix.siblingAtColumn(1).data(ROLE + 5) or ()]
+
+    def sizeHint(self, o, ix):
+        s = super().sizeHint(o, ix)
+        return QSize(s.width(), s.height() + (18 if self._list(ix) else 0))
+
+    def initStyleOption(self, o, ix):
+        super().initStyleOption(o, ix)
+        if self._list(ix):
+            o.displayAlignment = (Qt.AlignmentFlag.AlignRight if ix.column() else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignTop
+
+    def paint(self, p, o, ix):
+        from .audiowindow import paint_numbers
+        super().paint(p, o, ix)
+        l = self._list(ix)
+        if l and ix.column() == 0:
+            p.save()
+            f = QFont(o.font)
+            f.setPixelSize(12)
+            p.setFont(f)
+            paint_numbers(p, o.rect.left() + 9, o.rect.bottom() - 12, l, THEMES[self.p.set["theme"]])
+            p.restore()
+
+
 class DocDelegate(QStyledItemDelegate):
     def __init__(self, panel):
         super().__init__(panel)
@@ -944,8 +980,8 @@ class DocDelegate(QStyledItemDelegate):
             return QSize(100, 48 if v.name != v.title else 34)
         f = QFont(self.p.font())
         f.setBold(True)
-        n = len(self._lines(v.title, self.p.tree.viewport().width() - 52, f, 3))
-        return QSize(100, n * QFontMetrics(f).lineSpacing() + 56)
+        n = len(self._lines(v.title, self.p.tree.viewport().width() - 40, f, 2))
+        return QSize(100, n * QFontMetrics(f).lineSpacing() + (58 if v.ready else 36))
 
     def paint(self, p, o, ix):
         v, t = ix.data(ROLE), self.p.t
@@ -980,47 +1016,53 @@ class DocDelegate(QStyledItemDelegate):
         p.setFont(f)
         p.setPen(QColor(t["ink"]))
         page = self.p.page_of(v)
-        if self.compact():
-            num = str(page + 1) if v.ready else ""
-            name = v.name if v.name != v.title else ""
-            p.drawText(QRectF(r.x() + 13, r.y() + (4 if name else 0), r.width() - 57, 18 if name else r.height()), Qt.AlignmentFlag.AlignVCenter,
-                       QFontMetrics(f).elidedText(("\u2022 " if v.dirty else "") + v.title, Qt.TextElideMode.ElideRight, int(r.width() - 58)))
-            f.setBold(False)
-            f.setPixelSize(12)
-            p.setFont(f)
-            w = self.p.numbers(p, v, 0, r.y() + (31 if name else r.height() / 2), t, r.right() - (4 if name else 34))
-            p.setPen(QColor(t["soft"]))
-            if name:
-                p.drawText(QRectF(r.x() + 13, r.y() + 22, r.width() - w - 26, 18), Qt.AlignmentFlag.AlignVCenter, QFontMetrics(f).elidedText(name, Qt.TextElideMode.ElideMiddle, int(r.width() - w - 28)))
-            if not hov:
-                p.drawText(QRectF(r.x(), r.y() + (4 if name else 0), r.width() - 12, 18 if name else r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, num)
-        else:
-            y = r.y() + 9
-            lh = QFontMetrics(f).lineSpacing()
-            for x in self._lines(v.title, r.width() - 46, f, 3):
-                p.drawText(QRectF(r.x() + 13, y, r.width() - 40, lh), Qt.AlignmentFlag.AlignVCenter, x)
-                y += lh
-            f.setBold(False)
-            f.setPixelSize(12)
-            p.setFont(f)
-            p.setPen(QColor(t["soft"]))
-            p.drawText(QRectF(r.x() + 13, y + 2, r.width() - 40, 17), Qt.AlignmentFlag.AlignVCenter,
-                       QFontMetrics(f).elidedText(os.path.basename(v.path) + ("  \u2022 not saved" if v.dirty else ""), Qt.TextElideMode.ElideMiddle, int(r.width() - 42)))
-            if v.ready:
-                y += 23
+        small = QFont(f)
+        small.setBold(False)
+        small.setPixelSize(12)
+        fs = QFontMetrics(small)
+        x0, W = r.x() + 12, r.width() - 24
+        close = 24 if hov or cur else 0
+        soft, ink = QColor(t["soft"]), QColor(t["ink"])
+
+        def name(y, right=0.0):
+            """The file name without its ending, and a dot when the PDF is not saved."""
+            w = W - right - (13 if v.dirty else 0)
+            text = fs.elidedText(v.name, Qt.TextElideMode.ElideRight, int(w))
+            p.setFont(small)
+            p.setPen(soft)
+            p.drawText(QRectF(x0, y, w, 17), Qt.AlignmentFlag.AlignVCenter, text)
+            if v.dirty:
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(t["line"]))
-                p.drawRoundedRect(QRectF(r.x() + 13, y + 6, 70, 4), 2, 2)
-                p.setBrush(QColor(t["accent"]))
-                p.drawRoundedRect(QRectF(r.x() + 13, y + 6, max(4, 70 * (page + 1) / max(1, v.n)), 4), 2, 2)
-                p.setPen(QColor(t["soft"]))
-                text = "Page %d of %d" % (page + 1, v.n)
-                x = r.x() + 92
-                w = p.fontMetrics().horizontalAdvance(text)
-                p.drawText(QRectF(x, y - 1, 150, 17), Qt.AlignmentFlag.AlignVCenter, text)
-                self.p.numbers(p, v, x + w + 12, y + 8, t)
-        if hov or (cur and not self.compact()):
-            p.drawPixmap(QPointF(r.right() - 27, r.y() + (9 if not self.compact() else r.height() / 2 - 8)), icons.pixmap("x", t["soft"], 16))
+                p.setBrush(QColor("#c2410c" if t["bg"] != THEMES["night"]["bg"] else "#f0a35e"))
+                p.drawEllipse(QPointF(x0 + fs.horizontalAdvance(text) + 9, y + 9), 3.5, 3.5)
+        if self.compact():
+            two = v.title != v.name
+            name(r.y() + (3 if two else r.height() / 2 - 8.5), close + (0 if two else 40))
+            p.setFont(small)
+            num = "%d/%d" % (page + 1, v.n) if v.ready else ""
+            w = self.p.numbers(p, v, 0, r.bottom() - 13 if two else r.center().y(), t, x0 + W - close * (not two), 6)
+            if two:
+                p.setFont(f)
+                p.setPen(ink)
+                p.drawText(QRectF(x0, r.y() + 21, W - w - 4, 18), Qt.AlignmentFlag.AlignVCenter, QFontMetrics(f).elidedText(v.title, Qt.TextElideMode.ElideRight, int(W - w - 6)))
+            if not close and not w:
+                p.setFont(small)
+                p.setPen(soft)
+                p.drawText(QRectF(x0, r.y() + (3 if two else r.height() / 2 - 8.5), W, 17), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, num)
+        else:
+            y = r.y() + 8
+            name(y, close)
+            y += 20
+            p.setFont(f)
+            p.setPen(ink)
+            lh = QFontMetrics(f).lineSpacing()
+            for x in self._lines(v.title, W, f, 2):
+                p.drawText(QRectF(x0, y, W + 4, lh), Qt.AlignmentFlag.AlignVCenter, x)
+                y += lh
+            if v.ready:
+                self.p.last_line(p, v, x0, y + 13, W, t, small, page)
+        if close:
+            p.drawPixmap(QPointF(r.right() - 25, r.y() + (8 if not self.compact() or v.title != v.name else r.height() / 2 - 8)), icons.pixmap("x", t["soft"], 16))
         p.restore()
 
 
@@ -1033,12 +1075,29 @@ class SideTabs(Panel):
     openPdf = Signal()
     papers = None                        # papers.Papers
 
-    def numbers(self, p, d, x, y, t, right=None):
-        """How much was heard and is ready, as two small signs."""
+    def last_line(self, p, d, x, y, W, t, f, page):
+        """Page, how much was read and heard, and how much audio is prepared. When it is narrow, the words get shorter, so that nothing is lost."""
+        from .audiowindow import numbers, paint_numbers, width_of
+        P = self.papers
+        pid = P.pid(d) if P else None
+        l, star = numbers(P, pid) if pid else [], bool(pid and pid in P.worker.first)
+        fm = QFontMetrics(f)
+        a, b = page + 1, d.n
+        for text, gap in (("Page %d of %d" % (a, b), 12), ("p. %d/%d" % (a, b), 10), ("p. %d/%d" % (a, b), 6), ("%d/%d" % (a, b), 6), ("%d/%d" % (a, b), 3)):
+            w = fm.horizontalAdvance(text)
+            if w + gap + width_of(fm, l, star, gap) - gap <= W:
+                break
+        p.setFont(f)
+        p.setPen(QColor(t["soft"]))
+        p.drawText(QRectF(x, y - 9, w + 4, 18), Qt.AlignmentFlag.AlignVCenter, text)
+        paint_numbers(p, x + w + gap, y, l, t, star, None, gap)
+
+    def numbers(self, p, d, x, y, t, right=None, gap=10):
+        """How much was read, heard and is ready, as small signs."""
         from .audiowindow import numbers, paint_numbers
         P = self.papers
         pid = P.pid(d) if P else None
-        return paint_numbers(p, x, y, numbers(P, pid), t, pid in P.worker.first, right) if pid else 0
+        return paint_numbers(p, x, y, numbers(P, pid), t, pid in P.worker.first, right, gap) if pid else 0
 
     def tip(self, d):
         from .audiowindow import numbers

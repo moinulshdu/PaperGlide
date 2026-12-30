@@ -24,7 +24,7 @@ def _style(i, n, size, bold=False, color="1B2430", before=0, after=120, based="N
 def _rows(doc):
     from . import paint
     for a in sorted(doc.annots, key=lambda a: (a["page"], round(paint.bounds(a)[1]))):
-        yield a["page"] + 1, KIND[a["kind"]], (a.get("quote") or (a.get("text") if a["kind"] == "text" else "") or "").strip(), (a.get("note") or "").strip(), a["color"]
+        yield a["page"] + 1, KIND[a["kind"]], (a.get("quote") or (a.get("text") if a["kind"] == "text" else a.get("tex") if a["kind"] == "eq" else "") or "").strip(), (a.get("note") or "").strip(), a["color"]
 
 
 def table(docs):

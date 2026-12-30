@@ -1,5 +1,53 @@
 # Changelog
 
+## 1.6.1 (December 2026)
+
+**Markup**
+
+- **One style bar for everything.** It appears while you type, right after you draw, and whenever you click a piece of markup later. What you chose last is the standard for the next one, also after a restart.
+- **Text boxes:** Helvetica, Times, Courier or Inter, size, bold, italic, alignment, any color and a background. The standard is Helvetica 8 pt. Handles on all sides change the box: the text wraps again and its size stays.
+- **Equations:** a new tool beside Text and Note (key Q). Type LaTeX and see the equation while you type, or click the signs. Chemistry works too: `\ce{Cd^2+ + S^2- -> CdS v}`. Double-click to change it later. It works offline, stays sharp at any zoom, and other PDF readers show it.
+- **Pen, box, ellipse, line and arrow:** any color, thickness, solid, dashed or dotted, fill and opacity. Change a box into an ellipse or a line into an arrow, and resize everything by its handles.
+- **Highlight, underline, strike through and wavy line** can be changed into each other after you made them.
+- Arrow keys move the selected markup.
+- Fixed: boxes and ellipses became a little larger each time a PDF was saved and opened again.
+
+**Rename and move**
+
+- **Click the name above the page** to give the PDF another name or put it into another folder. Also with F2 or a right-click in the list. Your page, marks, groups, audio and unsaved markup stay with it.
+
+**Heard and read**
+
+- **Two new buttons in the toolbar:** headphones for the lines beside what you heard (green), a book for what you read (violet). Both are off until you switch them on.
+- **Mark what you read:** switch the book on and select a word or a sentence. Select it again to remove the mark. Shift+click marks everything from the last mark to there.
+- The lines are straight now, one for each paragraph. Equations, figures, tables, captions, titles, headings, footnotes and references get no line and do not count in the percentages.
+- Read marks travel through Google Drive between your computers. They are never written into your PDF.
+
+**Read a Graph**
+
+- **The numbers that PaperGlide read stand on rulers beside the graph.** Nothing covers the original any more. Hold Space to see the graph alone.
+- **Fit Curve** replaces Fit Peaks. Smooth a curve (smooth curve, moving average, FFT filter), fit a formula (line, polynomial, exponential decays, power law, logarithm, S-curve, binding, ITC), fit peaks, or type your own formula. The fit lies on the original graph.
+- **Evenly spaced points from a fit:** every so much, a number of points, or at your own x values, each with its uncertainty.
+- **Add, move and delete points in the fit window.** Orange marks show where the fit leaves the printed line. **Add missing points** takes them from the printed line for you.
+- **Better tracing:** black lines that cross are told apart, also solid, dashed and dotted ones. Curves no longer bend at the frame, and one curve is no longer listed twice.
+- Clicks jump to the middle of a line or symbol. Arrow keys move a point in small steps.
+- Read only a part of a graph, or leave a part out. Straighten tilted scans and photos. Find error bars.
+- Save as Excel, CSV or **text (.txt)**, or keep your work in a file and go on later.
+
+**Open PDFs**
+
+- The file name stands on top, the title below it in up to two lines, then the page and what you read, heard and prepared. The numbers stay readable when the list is narrow.
+- **A new button at the left of the toolbar** (Ctrl+L) shows or hides the list.
+
+**Print window**
+
+- The right side is no longer cut off on Windows. All dropdowns in PaperGlide have an arrow.
+- "Page shown here" follows the preview, and the line below says which page or sheet you see.
+
+**Settings**
+
+- **Help › Reset All Settings** brings back every standard choice. Your PDFs, markup, Google Drive sync, heard and read marks, words, signatures and saved audio stay.
+
 ## 1.6.0 (December 2026)
 
 **Read Aloud**

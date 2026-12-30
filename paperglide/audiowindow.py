@@ -20,30 +20,41 @@ def percent(f):
 
 
 def numbers(papers, pid):
-    """[(icon, text, meaning, at work)] for a paper: how much was heard, and how much is ready. Nothing when there is nothing."""
+    """[(icon, text, meaning, at work)] for a paper: how much was read, heard, and is ready to listen. Nothing when there is nothing."""
     if not pid or pid not in papers.recs:
         return []
-    out, h, r, w = [], papers.heard_share(pid), papers.ready(pid), papers.worker
+    out, h, r, w, b = [], papers.heard_share(pid), papers.ready(pid), papers.worker, papers.read_share(pid)
+    if b > .004:
+        out.append(("book", percent(b), "All read" if b >= 1 else "%s read" % percent(b), False))
     if h > .004:
         out.append(("phones", percent(h), "All heard" if h >= 1 else "%s heard" % percent(h), False))
     now = w.now == pid
     if r > .004 or now:
-        out.append(("saved", percent(max(r, .001)) if r > .004 else "0 %", "Ready to listen" if r >= 1 else "%s ready to listen" % percent(max(r, .001)), now))
+        out.append(("wave", percent(max(r, .001)) if r > .004 else "0 %", "Audio is prepared" if r >= 1 else "%s of the audio is prepared" % percent(max(r, .001)), now))
     return out
 
 
-def paint_numbers(p, x, y, l, t, star=False, right=None):
+def width_of(fm, l, star=False, gap=10):
+    return sum(20 + fm.horizontalAdvance(q[1]) + gap for q in l) + (18 if star else 0)
+
+
+def tint(ic, now, t):
+    night = t["bg"] == THEMES["night"]["bg"]
+    return "#c2620c" if now and not night else "#f0a35e" if now else {"book": "#b296f0" if night else "#7a4fc9", "phones": "#5fc8c3" if night else "#12908a"}.get(ic, t["soft"])
+
+
+def paint_numbers(p, x, y, l, t, star=False, right=None, gap=10):
     """Draws them from x on, or up to right; -> the width."""
     fm = p.fontMetrics()
-    w = sum(16 + 4 + fm.horizontalAdvance(q[1]) + 10 for q in l) + (18 if star else 0)
+    w = width_of(fm, l, star, gap)
     if right is not None:
         x = right - w
     for ic, text, _, now in l:
-        c = "#c2620c" if now else t["soft"]
+        c = tint(ic, now, t)
         p.drawPixmap(int(x), int(y - 8), icons.pixmap(ic, c, 16))
-        p.setPen(QColor(c))
+        p.setPen(QColor(c if now else t["soft"]))
         p.drawText(QRectF(x + 19, y - 10, 60, 20), Qt.AlignmentFlag.AlignVCenter, text)
-        x += 16 + 4 + fm.horizontalAdvance(text) + 10
+        x += 20 + fm.horizontalAdvance(text) + gap
     if star:
         p.drawPixmap(int(x - 2), int(y - 8), icons.pixmap("star", "#c2620c", 16))
     return w

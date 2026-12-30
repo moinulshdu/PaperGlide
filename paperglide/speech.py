@@ -92,6 +92,10 @@ def page_script(e, doc, r, i, cache):
     for it in out:                               # the first letter after a line end belongs to the next sentence
         if it["b"] - 1 > it["a"] and (it.get("page", i), it["b"] - 1) in starts:
             it["b"] -= 1
+    size = float(np.median(me[0].size)) if len(me[0].size) else 0.0
+    for it in out:                              # normal text: what counts as read or heard, and gets a line in the margin
+        k = me[0].size[it["a"]:it["b"]] if it["kind"] == "text" and it.get("page", i) == i else ()
+        it["plain"] = bool(len(k)) and it["b"] - it["a"] + (it["on"][2] - it["on"][1] if it.get("on") else 0) > 12 and not (i == 0 and float(np.median(k)) > 1.15 * size) and not it["say"][:9].upper().startswith("KEYWORDS")
     return out
 
 

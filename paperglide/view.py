@@ -6,14 +6,15 @@ import re
 
 import numpy as np
 from PySide6.QtCore import QElapsedTimer, QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QKeySequence, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QKeySequence, QPainter, QPainterPath, QPen, QTextCursor, QTextOption
 from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QComboBox, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton,
-                               QTextEdit, QToolButton)
+                               QTextEdit, QToolButton, QWidget)
 
 from . import engine as E
-from . import icons, paint, textbox
+from . import equation, icons, paint, textbox
 from . import textlayout as T
 from .analysis import mentions
+from .eqbox import EquationBox
 from .theme import PAGE, THEMES
 
 GAP = 14
@@ -38,6 +39,8 @@ class PageView(QAbstractScrollArea):
     scrolledBy = Signal(float)
     toolDone = Signal()
     cited = Signal(object, object)       # [(number, page, rect)] of a citation that was clicked, and where on the screen
+    editing = Signal(object)             # the TextEditor that is open, or None
+    readRange = Signal()                 # Shift+click while marking what was read
     goOn = Signal()                      # the sign "you stopped here" was clicked
     message = Signal(str)
 
@@ -54,6 +57,9 @@ class PageView(QAbstractScrollArea):
         self.drag = None
         self.search, self.search_now, self.search_rx = {}, None, None      # page -> [(a, b)]
         self.speak = None                # (page, a, b) being read aloud
+        self.reads = None                # (document, page) -> what was read there; None: not shown
+        self.flow = None                 # (document, page) -> the sentences of normal text
+        self.last_read = None            # (document id, page, character) of the last mark
         self.ears = None                 # (document, page) -> what was heard there; None: not shown
         self.stopped = None              # document -> (page, character) where listening stopped, or None
         self._ear_cache = {}
@@ -68,6 +74,7 @@ class PageView(QAbstractScrollArea):
         self._detail_job = None
         self._last_page = -1
         self._editor = None
+        self.unfinished = ""                                     # an equation that was not complete when its box was closed
         self._pop = None
         self._hover = None
         self._sync = False
@@ -706,6 +713,10 @@ class PageView(QAbstractScrollArea):
             if self.drag and self.drag[0] == "move" and self.drag[1] == a["id"]:
                 a = dict(a, **self.drag[4])
             paint.draw(p, a, r.x(), r.y(), z, self.night)
+        if isinstance(self._editor, EquationBox) and self._editor.page == i:
+            a = self._editor.item()                          # it grows on the page while one types
+            if a:
+                paint.draw(p, a, r.x(), r.y(), z, self.night)
         pt = d.texts.get(i)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         if pt is not None:
@@ -726,7 +737,7 @@ class PageView(QAbstractScrollArea):
                         p.fillRect(B(q), QColor(c))
                         if k == self.change_now:
                             p.fillRect(B((q[0], q[3], q[2], q[3] + 1.6)), QColor({"added": "#13754a", "removed": "#b42318", "changed": "#9a5b00"}[kind]))
-            if self.ears is not None:
+            if self.ears is not None or self.reads is not None:
                 self._draw_ears(p, i, pt, r, z)
             if self.speak and self.speak[0] == i:
                 p.setCompositionMode(mult)
@@ -755,13 +766,15 @@ class PageView(QAbstractScrollArea):
             if self.drag and self.drag[0] == "move":
                 a = dict(a, **self.drag[4])
             q = B(paint.bounds(a)).adjusted(-3, -3, 3, 3)
-            p.setPen(QPen(QColor(t["accent"]), 1.5, Qt.PenStyle.SolidLine if a["kind"] in ("image", "text") else Qt.PenStyle.DashLine))
+            p.setPen(QPen(QColor(t["accent"]), 1.5, Qt.PenStyle.SolidLine if a["kind"] in ("image", "text", "eq") else Qt.PenStyle.DashLine))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRect(q)
             p.setBrush(QColor(t["accent"]))
             p.setPen(Qt.PenStyle.NoPen)
+            p.setPen(QPen(QColor(t["accent"]), 2))
+            p.setBrush(QColor("#ffffff"))
             for hx, hy in self._handles(a, q):
-                p.drawRect(QRectF(hx - 5, hy - 5, 10, 10))
+                p.drawRect(QRectF(hx - 4, hy - 4, 8, 8))
 
     # ---- what was heard
     def _stop_rect(self, i, pt):
@@ -776,22 +789,23 @@ class PageView(QAbstractScrollArea):
         return pt.rect_out((x - 6.5, y - 6.5, x + 6.5, y + 6.5))
 
     def _draw_ears(self, p, i, pt, r, z):
-        from .papers import heard_lines
-        l = self.ears(self.doc, i)
+        from .papers import side_lines
+        both = [f(self.doc, i) if f is not None else () for f in (self.ears, self.reads)]
+        flow = self.flow(self.doc, i) if self.flow is not None and any(both) else None
         key = (self.doc.id, i, id(pt))
-        sig = repr(l)
+        sig = repr((both, flow and len(flow)))
         c = self._ear_cache.get(key)
         if c is None or c[0] != sig:
             if len(self._ear_cache) > 80:
                 self._ear_cache.clear()
-            c = self._ear_cache[key] = (sig, heard_lines(pt, l))
+            c = self._ear_cache[key] = (sig, [side_lines(pt, l, flow, k) for k, l in enumerate(both)])
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(95, 200, 195, 190) if self.night else QColor(18, 144, 138, 165))
-        for q in c[1]:
-            b = QRectF(r.x() + q[0] * z, r.y() + q[1] * z, max(1.6, (q[2] - q[0]) * z), max(1.6, (q[3] - q[1]) * z))
-            p.drawRoundedRect(b, 1.2, 1.2)
+        for l, color in zip(c[1], (QColor(95, 200, 195, 205), QColor(178, 150, 240, 215)) if self.night else (QColor(18, 144, 138, 185), QColor(122, 79, 201, 185))):
+            p.setBrush(color)
+            for q in l:
+                p.drawRoundedRect(QRectF(r.x() + q[0] * z, r.y() + q[1] * z, max(1.6, (q[2] - q[0]) * z), max(1.6, (q[3] - q[1]) * z)), 1.2, 1.2)
         s = self._stop_rect(i, pt)
         if s:
             b = QRectF(r.x() + s[0] * z, r.y() + s[1] * z, (s[2] - s[0]) * z, (s[3] - s[1]) * z)
@@ -809,11 +823,17 @@ class PageView(QAbstractScrollArea):
         m = max(0, 9 / self.zoom - 6.5)
         return bool(s) and s[0] - m <= h[1] <= s[2] + m and s[1] - m <= h[2] <= s[3] + m
 
+    @staticmethod
+    def _corners(a, q):
+        """Where the handles are, as shares of the box. A picture keeps its proportions, so it has corners only; so does a very small box."""
+        l = [(0, 0), (1, 0), (0, 1), (1, 1)]
+        if a["kind"] not in ("image", "eq"):
+            l += ([(.5, 0), (.5, 1)] if q.width() > 44 else []) + ([(0, .5), (1, .5)] if q.height() > 44 or a["kind"] == "text" else [])
+        return l
+
     def _handles(self, a, q):
-        if a["kind"] in ("image", "rect", "ellipse"):
-            return [(q.left(), q.top()), (q.right(), q.top()), (q.left(), q.bottom()), (q.right(), q.bottom())]
-        if a["kind"] == "text":
-            return [(q.right(), q.center().y())]
+        if a["kind"] in ("image", "eq", "rect", "ellipse", "text", "ink"):
+            return [(q.left() + fx * q.width(), q.top() + fy * q.height()) for fx, fy in self._corners(a, q)]
         if a["kind"] in ("line", "arrow"):
             z, i = self.zoom, a["page"]
             return [(self.page_x(i) + x * z, self.page_y(i) + y * z) for x, y in a["points"]]
@@ -948,7 +968,7 @@ class PageView(QAbstractScrollArea):
                 b = s[1][1] if i == s[1][0] else len(tx[i].chars)
                 q = T.sel_rects(tx[i], a, b)
                 if q:
-                    new.append(dict(page=i, kind=kind, color=color, quads=q, quote=T.clean_text(tx[i], a, b)))
+                    new.append(dict(page=i, kind=kind, color=color, opacity=float(self.set["styles"]["mark"]["opacity"]), quads=q, quote=T.clean_text(tx[i], a, b)))
             if new:
                 self.doc.add(*new)
             self.clear_selection()
@@ -992,10 +1012,11 @@ class PageView(QAbstractScrollArea):
 
     def _drawing(self):
         _, page, pts = self.drag[:3]
-        c = self.set["colors"]
         if self.tool == "pen":
-            return dict(id="tmp", page=page, kind="ink", color=c["pen"], width=self.set["pen_width"], paths=[pts])
-        a = dict(id="tmp", page=page, kind=self.tool, color=c["line"], width=self.set["pen_width"])
+            return dict(self.set["styles"]["pen"], id="tmp", page=page, kind="ink", paths=[pts])
+        a = dict(self.set["styles"]["shape"], id="tmp", page=page, kind=self.tool)
+        if self.tool in ("line", "arrow"):
+            a.pop("fill", None)
         if self.tool in ("line", "arrow"):
             a["points"] = [pts[0], pts[-1]]
         else:
@@ -1006,8 +1027,14 @@ class PageView(QAbstractScrollArea):
         self.activated.emit()
         self.setFocus()
         self.hide_preview()
+        if isinstance(self._editor, EquationBox):
+            self._editor.finish(True)                            # a click beside the box ends typing, when the equation is complete
+            return
         if self._editor:
+            typed = isinstance(self._editor, TextEditor)
             self._editor.commit()
+            if typed and self.tool == "text":                    # a click beside the box ends typing
+                self.toolDone.emit()
         if self.doc is None or not self.doc.ready:
             return
         if e.button() == Qt.MouseButton.BackButton:
@@ -1022,15 +1049,21 @@ class PageView(QAbstractScrollArea):
         if e.button() != Qt.MouseButton.LeftButton:
             return
         t = self.tool
+        if (t == "select" or t in SHAPES) and self.active_annot:
+            a = self.doc.get(self.active_annot)
+            if a and a["page"] == h[0]:
+                q = QRectF(self.screen_rect(a["page"], paint.bounds(a))).adjusted(-3, -3, 3, 3)
+                l = self._handles(a, q)
+                near = min(range(len(l)), key=lambda k: math.dist(l[k], (pos.x(), pos.y())), default=None)
+                if near is not None and math.dist(l[near], (pos.x(), pos.y())) < 11:
+                    self.drag = ("move", a["id"], h, near if a["kind"] in ("line", "arrow") else self._corners(a, q)[near], {})
+                    return
+                if t in SHAPES and paint.hits(a, h[1], h[2], 4 / self.zoom):
+                    self.drag = ("move", a["id"], h, None, {})
+                    return
+            if t in SHAPES:
+                self.pick(None)
         if t in ("select", "snap") or t in MARKS:
-            if t == "select" and self.active_annot:
-                a = self.doc.get(self.active_annot)
-                if a and a["page"] == h[0]:
-                    q = QRectF(self.screen_rect(a["page"], paint.bounds(a))).adjusted(-3, -3, 3, 3)
-                    for k, (hx, hy) in enumerate(self._handles(a, q)):
-                        if abs(pos.x() - hx) < 10 and abs(pos.y() - hy) < 10:
-                            self.drag = ("move", a["id"], h, k, {})
-                            return
             if t == "select" and self.on_page(h):
                 a = self._annot_at(h)
                 if a and a["kind"] not in MARKS:
@@ -1046,6 +1079,13 @@ class PageView(QAbstractScrollArea):
                     self.drag = ("sel", h[0], pos, True)
                     self.viewport().update()
                 return
+            if e.modifiers() & Qt.KeyboardModifier.ShiftModifier and self.reads is not None and t == "select" and self.last_read and self.last_read[0] == self.doc.id:
+                k = self._char(h)                                # everything from the last mark to here
+                if k is not None:
+                    self.sel = (self.last_read[1:], (h[0], k))
+                    self.drag = ("sel", h[0], pos, True)
+                    self.viewport().update()
+                    return
             self.sel = None
             self.drag = ("sel", h[0], pos, False)
             k = self._char(h)
@@ -1068,6 +1108,9 @@ class PageView(QAbstractScrollArea):
             self._erase(h)
         elif t == "text" and self.on_page(h):
             a = next((a for a in reversed(self.doc.on_page(h[0])) if a["kind"] == "text" and paint.hits(a, h[1], h[2])), None)
+            self.edit_text(a, h)
+        elif t == "eq" and self.on_page(h):
+            a = next((a for a in reversed(self.doc.on_page(h[0])) if a["kind"] == "eq" and paint.hits(a, h[1], h[2])), None)
             self.edit_text(a, h)
         elif t == "note" and self.on_page(h):
             w, hh = self.doc.sizes[h[0]]
@@ -1159,7 +1202,9 @@ class PageView(QAbstractScrollArea):
             dx, dy = x - g[2][1], y - g[2][2]
             if not g[4] and math.hypot(dx, dy) * self.zoom < 3:
                 return
-            self.drag = (*g[:4], self._moved(a, g[3], dx, dy, x, y))
+            if g[3] is not None and a["kind"] in ("line", "arrow") and e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                x, y = self._straight(a["points"][1 - g[3]], x, y)
+            self.drag = (*g[:4], self._moved(a, g[3], dx, dy, x, y, bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)))
             self._reposition()
             self.viewport().update()
 
@@ -1169,7 +1214,7 @@ class PageView(QAbstractScrollArea):
         t = math.radians(round(t / step) * step)
         return p[0] + L * math.cos(t), p[1] + L * math.sin(t)
 
-    def _moved(self, a, handle, dx, dy, x, y):
+    def _moved(self, a, handle, dx, dy, x, y, keep=False):
         if handle is None:
             b = paint.bounds(a)
             w, h = self.doc.sizes[a["page"]]
@@ -1179,27 +1224,40 @@ class PageView(QAbstractScrollArea):
             pts = list(a["points"])
             pts[handle] = (x, y)
             return dict(points=pts)
-        x0, y0, x1, y1 = a["rect"]
-        if a["kind"] == "text":
-            w = max(30, x1 + dx - x0)
-            return dict(rect=(x0, y0, x0 + w, y0 + textbox.measure(a["text"], a["size"], w)[1]))
+        fx, fy = handle
+        x0, y0, x1, y1 = paint.bounds(a) if a["kind"] == "ink" else a["rect"]
+        W, H = self.doc.sizes[a["page"]]
         nx0, ny0, nx1, ny1 = x0, y0, x1, y1
-        if handle in (0, 2):
-            nx0 = min(x0 + dx, x1 - 8)
-        else:
-            nx1 = max(x1 + dx, x0 + 8)
-        if handle in (0, 1):
-            ny0 = min(y0 + dy, y1 - 8)
-        else:
-            ny1 = max(y1 + dy, y0 + 8)
-        if a["kind"] == "image":                       # keep a signature's proportions
-            ratio = (y1 - y0) / (x1 - x0)
-            h = (nx1 - nx0) * ratio
-            if handle in (0, 1):
+        least = 20 if a["kind"] == "text" else 5
+        if fx == 0:
+            nx0 = min(max(0, x0 + dx), x1 - least)
+        elif fx == 1:
+            nx1 = max(min(W, x1 + dx), x0 + least)
+        if fy == 0:
+            ny0 = min(max(0, y0 + dy), y1 - least)
+        elif fy == 1:
+            ny1 = max(min(H, y1 + dy), y0 + least)
+        if a["kind"] == "text":                                  # the letters keep their size, the lines break anew
+            b = dict(a, fixed=a.get("fixed") or fx != .5, rect=(nx0, ny0, nx1, ny1))
+            if fy != .5:
+                b["tall"] = float(ny1 - ny0)
+            r = textbox.fitted(b)
+            if fy == 0:                                          # the lower edge stays where it is
+                r = (r[0], y1 - (r[3] - r[1]), r[2], y1)
+            return dict(rect=tuple(map(float, r)), fixed=b["fixed"], tall=float(b.get("tall") or 0))
+        if a["kind"] == "eq":                                    # larger or smaller letters; the opposite corner stays
+            s = round(equation.size_in(a, (nx0, ny0, nx1, ny1)) * 4) / 4
+            w, h = equation.size_of(a["tex"], s)
+            x0, y0 = (x1 - w if fx == 0 else x0), (y1 - h if fy == 0 else y0)
+            return dict(size=float(s), rect=(float(x0), float(y0), float(x0 + w), float(y0 + h)))
+        if fx != .5 and fy != .5 and (a["kind"] == "image" or keep):          # a signature keeps its proportions, other things with Shift
+            h = (nx1 - nx0) * (y1 - y0) / max(.1, x1 - x0)
+            if fy == 0:
                 ny0 = y1 - h
             else:
                 ny1 = y0 + h
-        return dict(rect=(nx0, ny0, nx1, ny1))
+        r = tuple(map(float, (nx0, ny0, nx1, ny1)))
+        return paint.scaled(a, r)
 
     def mouseReleaseEvent(self, e):
         self._auto.stop()
@@ -1213,7 +1271,10 @@ class PageView(QAbstractScrollArea):
                 if self.tool in MARKS:
                     self.mark_selection(self.tool, self.set["colors"]["highlight" if self.tool == "highlight" else "line"])
                 else:
+                    self.shifted = bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
                     self.selectionDone.emit()
+                    if self.tool == "select":
+                        self.readRange.emit()
             elif not g[3]:
                 self.sel = None
                 self._click(h, e.modifiers())
@@ -1224,7 +1285,9 @@ class PageView(QAbstractScrollArea):
             b = paint.bounds(a)
             if a["kind"] == "ink" or max(b[2] - b[0], b[3] - b[1]) > 5:
                 a.pop("id")
-                self.doc.add(a)
+                new = self.doc.add(a)
+                if a["kind"] != "ink":                       # it can be changed at once
+                    self.pick(new[0]["id"])
         elif g[0] == "line" and math.dist(g[2], g[3]) > 1:
             self.lineDrawn.emit(self.tool, g[1], g[2], g[3])
         elif g[0] == "rect":
@@ -1244,7 +1307,7 @@ class PageView(QAbstractScrollArea):
             return
         h = self.to_page(e.position())
         a = self._annot_at(h) if self.on_page(h) else None
-        if a and a["kind"] == "text" and self.tool in ("select", "text"):
+        if a and (a["kind"] == "text" and self.tool in ("select", "text") or a["kind"] == "eq" and self.tool in ("select", "text", "eq")):
             return self.edit_text(a, h)
         if self.tool not in ("select", "snap") and self.tool not in MARKS:
             return self.mousePressEvent(e)
@@ -1274,7 +1337,9 @@ class PageView(QAbstractScrollArea):
             a, b = T.paragraph_at(pt, T.hit(pt, h[1], h[2]))
             self.sel = ((h[0], a), (h[0], b))
             self.viewport().update()
+            self.shifted = True
             self.selectionDone.emit()
+            self.readRange.emit()
             return
         if self.tool != "select":
             return
@@ -1429,9 +1494,15 @@ class PageView(QAbstractScrollArea):
         self.annotPicked.emit(self.active_annot) if self.active_annot else None
 
     def edit_text(self, a, h):
+        """Opens the box for a text or an equation; a: the one to change, or None for a new one."""
         self.pick(None)
+        if a["kind"] == "eq" if a else self.tool == "eq":
+            self._editor = EquationBox(self, a, h)
+            self.viewport().update()
+            return
         self._editor = TextEditor(self, a, h)
         self.viewport().update()
+        self.editing.emit(self._editor)
 
     def edit_field(self, f):
         if f["readonly"]:
@@ -1452,7 +1523,14 @@ class PageView(QAbstractScrollArea):
         if e.matches(QKeySequence.StandardKey.Copy):
             e.ignore()
             return
-        if k in (K.Key_Delete, K.Key_Backspace) and self.active_annot:
+        a = self.doc.get(self.active_annot) if self.active_annot else None
+        if a and a["kind"] not in MARKS and k in (K.Key_Left, K.Key_Right, K.Key_Up, K.Key_Down):
+            s = 10 if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
+            self.doc.modify(a["id"], **self._moved(a, None, s * ((k == K.Key_Right) - (k == K.Key_Left)), s * ((k == K.Key_Down) - (k == K.Key_Up)), 0, 0))
+            self._reposition()
+        elif a and a["kind"] in ("text", "eq") and k in (K.Key_Return, K.Key_Enter):
+            self.edit_text(a, (a["page"], a["rect"][0], a["rect"][1]))
+        elif k in (K.Key_Delete, K.Key_Backspace) and self.active_annot:
             self.doc.remove(self.active_annot)
         elif k == K.Key_Escape:
             if self.drag:
@@ -1484,74 +1562,186 @@ class PageView(QAbstractScrollArea):
             super().keyPressEvent(e)
 
 
+class _Grip(QWidget):
+    """A handle of the box while one types in it."""
+
+    def __init__(self, ed, fx, fy):
+        super().__init__(ed.view.viewport())
+        self.ed, self.fx, self.fy = ed, fx, fy
+        self.setFixedSize(14, 14)
+        C = Qt.CursorShape
+        self.setCursor(C.SizeHorCursor if fy == .5 else C.SizeVerCursor if fx == .5 else C.SizeFDiagCursor if fx == fy else C.SizeBDiagCursor)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setPen(QPen(QColor(THEMES[self.ed.view.theme]["accent"]), 2))
+        p.setBrush(QColor("#ffffff"))
+        p.drawRect(QRectF(3, 3, 8, 8))
+
+    def mousePressEvent(self, e):
+        self.at, self.r = e.globalPosition(), self.ed.rect_()
+
+    def mouseMoveEvent(self, e):
+        d, z = e.globalPosition() - self.at, self.ed.view.zoom
+        self.ed.resized(self.r, self.fx, self.fy, d.x() / z, d.y() / z)
+
+    def mouseReleaseEvent(self, e):
+        self.ed.setFocus()
+
+
 class TextEditor(QTextEdit):
-    """Typing straight onto the page."""
+    """Typing straight onto the page. The box looks as it will look later, and its style can be changed while typing."""
 
     def __init__(self, view, a, h):
         super().__init__(view.viewport())
         self.view, self.a = view, a
         self.aid = a["id"] if a else None
         self.page = h[0]
-        self.size = a["size"] if a else view.set["text_size"]
-        self.at = (a["rect"][0], a["rect"][1]) if a else (h[1] - 2, h[2] - self.size * .75)
-        self.color = a["color"] if a else view.set["colors"]["text"]
+        W, H = map(float, view.doc.sizes[self.page])
+        if a:
+            self.s = {k: v for k, v in a.items() if k in ("font", "size", "bold", "italic", "align", "color", "fill", "fixed", "tall")}
+            x, y = a["rect"][:2]
+            self.wide = a["rect"][2] - a["rect"][0]
+        else:
+            self.s = dict(view.set["styles"]["text"], fixed=False, tall=0.0)
+            x, y = min(h[1] - 2, W - 40), min(h[2] - self.s["size"] * .75, H - self.s["size"] * 1.6)
+            self.wide = 0.0
+        self.at = (max(0.0, float(x)), max(0.0, float(y)))
+        self.done = False
         self.setAcceptRichText(False)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.setPlainText(a["text"] if a else "")
+        self.moveCursor(QTextCursor.MoveOperation.End)
         self.setAccessibleName("Text on the page")
-        self.document().setDocumentMargin(2)
+        self.grips = [_Grip(self, fx, fy) for fx, fy in ((0, 0), (.5, 0), (1, 0), (0, .5), (1, .5), (0, 1), (.5, 1), (1, 1))]
         self.textChanged.connect(self.place)
         self.place()
         self.show()
+        for g in self.grips:
+            g.show()
         self.setFocus()
-        self.done = False
+
+    def look(self):
+        """The box as a piece of markup, as it is now."""
+        return dict(self.s, id=self.aid, kind="text", page=self.page, text=self.toPlainText(), rect=self.rect_())
+
+    def rect_(self):
+        """Where the box is, in page points."""
+        t = self.toPlainText() or "x"
+        room = max(40.0, float(self.view.doc.sizes[self.page, 0]) - self.at[0])
+        x, y = self.at
+        if self.s.get("fixed"):
+            w = self.wide
+        else:
+            w = min(room, textbox.measure(t, self.s)[0] + 1)
+        h = max(textbox.measure(t, self.s, w)[1], self.s.get("tall") or 0)
+        return tuple(map(float, (x, y, x + w, y + h)))
+
+    def set_style(self, k, v):
+        self.s[k] = v
+        self.place()
+        self.setFocus()
+
+    def resized(self, r, fx, fy, dx, dy):
+        x0, y0, x1, y1 = r
+        W, H = map(float, self.view.doc.sizes[self.page])
+        if fx != .5:
+            x0, x1 = (min(max(0, x0 + dx), x1 - 20), x1) if fx == 0 else (x0, max(min(W, x1 + dx), x0 + 20))
+            self.s["fixed"], self.wide = True, x1 - x0
+        if fy != .5:
+            y0, y1 = (min(max(0, y0 + dy), y1 - 8), y1) if fy == 0 else (y0, max(min(H, y1 + dy), y0 + 8))
+            self.s["tall"] = y1 - y0
+        self.at = (x0, y0)
+        self.place()
 
     def place(self):
-        v = self.view
-        z = v.zoom
-        c = self.color
-        if v.night and QColor(c).lightness() < 130:
-            c = "#e6ebee"
-        self.setStyleSheet("QTextEdit { background: %s; color: %s; border: 1.5px dashed %s; border-radius: 3px; padding: 0; font-size: %dpx; }"
-                           % ("rgba(20,28,34,.88)" if v.night else "rgba(255,255,255,.88)", c, THEMES[v.theme]["accent"], max(6, round(self.size * z))))
-        w, h = textbox.measure(self.toPlainText() or "Type here", self.size)
-        lim = v.doc.sizes[self.page, 0] - self.at[0]
-        if self.a:
-            w = max(w, self.a["rect"][2] - self.a["rect"][0])
-        w = min(w + 12, max(60, lim))
-        h = textbox.measure(self.toPlainText() or "x", self.size, w)[1]
-        self.setGeometry(int(v.page_x(self.page) + self.at[0] * z - 2), int(v.page_y(self.page) + self.at[1] * z - 2), int(w * z + 14), int(h * z + 10))
-        self.w = float(w)
-
-    def commit(self):
         if self.done:
             return
+        v, s = self.view, textbox.style(self.s)
+        z = v.zoom
+        c, back = self.s["color"], self.s.get("fill")
+        if v.night and not back and QColor(c).lightness() < 130:
+            c = "#e6ebee"
+        o = self.document().defaultTextOption()
+        want = textbox.ALIGN[s["align"]]
+        if o.alignment() != want:
+            o.setAlignment(want)
+            self.document().setDefaultTextOption(o)
+        css = ("QTextEdit { background: %s; color: %s; border: 2px solid %s; border-radius: 0; padding: 0; font-family: \"%s\"; font-weight: %d; font-style: %s; font-size: %dpx; }"
+               % (back or ("rgba(20,28,34,.9)" if v.night else "rgba(255,255,255,.9)"), c, THEMES[v.theme]["accent"], textbox.family(s["font"]), 700 if s["bold"] else 400,
+                  "italic" if s["italic"] else "normal", max(3, round(s["size"] * z))))
+        if css != getattr(self, "_css", ""):
+            self._css = css
+            self.setStyleSheet(css)
+        if abs(self.document().documentMargin() - textbox.PAD * z) > .01:
+            self.blockSignals(True)
+            self.document().setDocumentMargin(textbox.PAD * z)
+            self.blockSignals(False)
+        r = self.rect_()
+        w = (r[2] - r[0]) * z
+        if not self.s.get("fixed"):                              # room for the next letter
+            w = max(w + s["size"] * z * .9, 24)
+        self.setGeometry(round(v.page_x(self.page) + r[0] * z) - 2, round(v.page_y(self.page) + r[1] * z) - 2, round(w) + 5, round((r[3] - r[1]) * z) + 6)
+        g = self.geometry()
+        for q in self.grips:
+            q.move(round(g.x() + q.fx * (g.width() - 1)) - 7, round(g.y() + q.fy * (g.height() - 1)) - 7)
+            q.raise_()
+        v.editing.emit(self)
+
+    def _end(self):
         self.done = True
-        v = self.view
-        v._editor = None
-        t = self.toPlainText().rstrip()
+        self.view._editor = None
         self.hide()
         self.deleteLater()
+        for g in self.grips:
+            g.hide()
+            g.deleteLater()
+        self.view.editing.emit(None)
+
+    def commit(self):
+        """-> the id of the box, or None"""
+        if self.done:
+            return None
+        v, t = self.view, self.toPlainText().rstrip()
+        r = None
         if t:
-            w, h = textbox.measure(t, self.size)
-            if w > self.w:
-                w, h = self.w, textbox.measure(t, self.size, self.w)[1]
-            r = (float(self.at[0]), float(self.at[1]), float(self.at[0] + w + 1), float(self.at[1] + h))
-            if self.a:
-                if t != self.a["text"]:
-                    v.doc.modify(self.aid, text=t, rect=r)
-            else:
-                v.doc.add(dict(page=self.page, kind="text", color=self.color, size=self.size, text=t, rect=r))
+            if t != self.toPlainText():
+                self.blockSignals(True)
+                self.setPlainText(t)
+                self.blockSignals(False)
+            b = dict({k: x for k, x in self.look().items() if k not in ("id", "page", "kind")})
+            b["rect"] = self.rect_()
+        self._end()
+        if t and self.a:
+            if any(self.a.get(k) != x for k, x in b.items() if x or self.a.get(k)):
+                v.doc.modify(self.aid, **b)
+            r = self.aid
+        elif t:
+            r = v.doc.add(dict(b, page=self.page, kind="text"))[0]["id"]
         elif self.a:
             v.doc.remove(self.aid)
         v.viewport().update()
+        return r
+
+    def drop(self):
+        """The bin while typing."""
+        if not self.done:
+            self._end()
+            if self.a:
+                self.view.doc.remove(self.aid)
+            self.view.viewport().update()
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key.Key_Escape or (e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and e.modifiers() & Qt.KeyboardModifier.ControlModifier):
-            self.commit()
-            self.view.setFocus()
+            v, k = self.view, self.commit()
+            if v.tool == "text":
+                v.toolDone.emit()
+            v.setFocus()
+            if k:
+                v.pick(k)                                        # it can be moved or changed at once
         else:
             super().keyPressEvent(e)
 

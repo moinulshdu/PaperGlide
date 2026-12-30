@@ -73,6 +73,7 @@ class PrintWindow(QDialog):
         if any(q[0] == size for q in P.PAPERS):
             self.o["paper"] = size
         self.o.update({k: v for k, v in self.set["print"].items() if k in P.DEFAULT and type(v) is type(P.DEFAULT[k])})
+        self.here = self.follow = max(0, win.view.current())     # the page that "Page shown here" means
         self.k, self.layout_, self.problem = 0, [], ""
         self.pics, self.asked, self.files, self.boxes = {}, set(), {}, {}
         self.ref = None
@@ -116,15 +117,17 @@ class PrintWindow(QDialog):
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 14)
         right.addWidget(box, 1)
-        side = QWidget()
-        side.setFixedWidth(400)
+        side = self.side_ = QWidget()
         side.setLayout(right)
+        self.inner = w
         lay.addWidget(side)
         o = self.o
 
         def combo(name, items, now, fn):
             c = QComboBox()
             c.setAccessibleName(name)
+            c.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            c.setMinimumContentsLength(12)
             for t, v in items:
                 c.addItem(t, v)
             c.setCurrentIndex(max(0, c.findData(now)))
@@ -140,7 +143,7 @@ class PrintWindow(QDialog):
         first = o["to"] if o["to"] in names or o["to"] == PDF else QPrinterInfo.defaultPrinterName() or (names[0] if names else PDF)
         self.to = combo("Printer", [(n, n) for n in names] + [(PDF, PDF)], first, self._printer)
         s.addWidget(QLabel("Pages", objectName="head"))
-        self.which = combo("Print", [("All pages", "all"), ("This page (%d)" % (win.view.current() + 1), "now"), ("Some pages", "some"), ("Odd pages", "odd"), ("Even pages", "even")], "all", lambda v: (self.range.setVisible(v == "some"), self.go()))
+        self.which = combo("Print", [("All pages", "all"), ("Page shown here (%d)" % (self.here + 1), "now"), ("Some pages", "some"), ("Odd pages", "odd"), ("Even pages", "even")], "all", lambda v: (self.range.setVisible(v == "some"), self.go()))
         self.range = QLineEdit(placeholderText="For example 1-8, 11")
         self.range.setAccessibleName("Pages to print")
         self.range.textChanged.connect(lambda _: self.go())
@@ -208,6 +211,16 @@ class PrintWindow(QDialog):
         self._printer(self.to.currentData())
         self.finished.connect(self._end)
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._room()
+
+    def _room(self):
+        """The column of choices is as wide as its widest row needs, whatever font the computer has."""
+        self.inner.layout().activate()
+        bar = self.style().pixelMetric(self.style().PixelMetric.PM_ScrollBarExtent)
+        self.side_.setFixedWidth(max(400, self.inner.minimumSizeHint().width() + bar + 4))
+
     # ---- choices
     def change(self, k, v):
         self.o[k] = v
@@ -268,7 +281,7 @@ class PrintWindow(QDialog):
 
     def pages(self):
         n, w = self.d.n, self.which.currentData()
-        l = list(range(n)) if w == "all" else [min(n - 1, self.win.view.current())] if w == "now" else P.parse_pages(self.range.text(), n) if w == "some" else list(range(0 if w == "odd" else 1, n, 2))
+        l = list(range(n)) if w == "all" else [min(n - 1, self.here)] if w == "now" else P.parse_pages(self.range.text(), n) if w == "some" else list(range(0 if w == "odd" else 1, n, 2))
         if not self.o["refs"] and w != "now":
             if self.ref is None:
                 self.ref = ()
@@ -313,19 +326,31 @@ class PrintWindow(QDialog):
                     crops.update({i: c for i in l})
             o = dict(self.o)
             self.layout_ = P.sheets(pages, crops, o, self.margin)
-        self.k = max(0, min(self.k, len(self.layout_) - 1))
+        if self.layout_:                                         # stay at the page that was shown
+            self.k = next((k for k, q in enumerate(self.layout_) if any(c[0] >= self.follow for c in q[2])), len(self.layout_) - 1)
         self._count()
         self.sheet.update()
 
     def _count(self):
         n = len(self.layout_)
         s = P.sheets_of_paper(n, self.o["sides"]) * self.copies.value()
-        self.count.setText("Side %d of %d  \u00b7  %d sheet%s" % (self.k + 1, n, s, "" if s == 1 else "s") if n else "")
+        if n:
+            pages = [c[0] + 1 for c in self.layout_[self.k][2]]
+            if self.which.currentData() != "now":
+                self.here = pages[0] - 1
+                self.which.setItemText(1, "Page shown here (%d)" % pages[0])
+            row = pages == list(range(pages[0], pages[-1] + 1)) and len(pages) > 1
+            t = ("Page %d of %d" % (pages[0], self.d.n) if self.o["per"] == 1 else
+                 "Sheet side %d of %d (page%s %s)" % (self.k + 1, n, "" if len(pages) == 1 else "s", "%d\u2013%d" % (pages[0], pages[-1]) if row else ", ".join(map(str, pages))))
+            self.count.setText("%s  \u00b7  %d sheet%s of paper" % (t, s, "" if s == 1 else "s"))
+        else:
+            self.count.setText("")
         self.b_go.setEnabled(bool(n))
 
     def _turn(self, by):
         if self.layout_:
             self.k = max(0, min(len(self.layout_) - 1, self.k + by))
+            self.follow = self.layout_[self.k][2][0][0]
             self._count()
             self.sheet.update()
 

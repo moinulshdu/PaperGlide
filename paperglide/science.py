@@ -1223,6 +1223,7 @@ def page_items(reader, pt, ix, following=None, preceding=None, in_references=Fal
         if nx is not None and _goes_on(lasttext.text, nx.text):
             sp = split_sentences(nx.text)
             tail = nx.text[:sp[0][1]] if sp else ""
+            rest = [k for k in nx.m[:sp[0][1]]] if sp else []
     items, done = [], set()
     first_head = page == 0
     for n_b, b in enumerate(bl):
@@ -1274,6 +1275,8 @@ def page_items(reader, pt, ix, following=None, preceding=None, in_references=Fal
             ks = [k for k in b.m[a:e]]
             w = b.kind if b.kind != "text" else "paragraph" if n == len(spans) - 1 else "sentence"
             items.append(dict(kind=b.kind, a=min(ks), b=max(ks) + 1, say=t[0].upper() + t[1:], pause=PAUSE[w]))
+            if b is lasttext and n == len(spans) - 1 and tail:
+                items[-1]["on"] = [page + 1, min(rest), max(rest) + 1]        # where it goes on
         if b.kind == "text" and reader.fetch is not None:
             for key in _mentions(s):                 # the figure is read after the paragraph that mentions it first
                 if key not in done:

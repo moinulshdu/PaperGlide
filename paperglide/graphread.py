@@ -444,11 +444,29 @@ def bar_axis(a, bar, up, words):
 
 
 # ------------------------------------------------------------------ curves
+def inside(a, box):
+    """The box without the lines of its frame, however thick they are: (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = box
+    H, W = a.shape[:2]
+    dark = a.max(2) < 215
+    out = []
+    for at, step, n, part in ((x0, 1, W, lambda k: dark[max(0, y0):y1 + 1, k]), (y0, 1, H, lambda k: dark[k, max(0, x0):x1 + 1]),
+                              (x1, -1, W, lambda k: dark[max(0, y0):y1 + 1, k]), (y1, -1, H, lambda k: dark[k, max(0, x0):x1 + 1])):
+        last = 2
+        for d in range(-3, 13):
+            k = at + step * d
+            if 0 <= k < n and float(part(k).mean()) > .55:
+                last = max(last, d + 1)
+        out.append(at + step * last if step < 0 and part(at).size == x1 - x0 + 1 else at + step * (last + 1))
+    return out[0], out[1], out[2], out[3]
+
+
 def _plot_mask(a, box, words):
     """Where curves may be: inside the frame, not on letters."""
     x0, y0, x1, y1 = box
     m = np.zeros(a.shape[:2], bool)
-    m[max(0, y0 + 3):max(0, y1 - 2), max(0, x0 + 3):max(0, x1 - 2)] = True
+    p0, q0, p1, q1 = inside(a, box)
+    m[max(0, q0):max(0, q1 + 1), max(0, p0):max(0, p1 + 1)] = True
     for t, p, q, r, s in words:
         if p > x0 - 2 and q > y0 - 4 and s < y1 + 2:
             m[max(0, int(q) - 1):int(s) + 2, max(0, int(p) - 1):int(r) + 2] = False
@@ -506,7 +524,8 @@ def color_mask(a, c):
     ink = 255 - q.astype(np.float32)
     k = (ink @ w) / max(1.0, float(w @ w))
     rest = np.abs(ink - k[..., None] * w).sum(2)
-    return (k > .42) & (k < 1.5) & (rest < 58 + 46 * np.clip(k, 0, 1))
+    own = q.max(2) - q.min(2)                          # the soft edge of a black line has no color of its own
+    return (k > .42) & (k < 1.5) & (rest < 58 + 46 * np.clip(k, 0, 1)) & (own > .4 * np.clip(k, 0, 1) * sat)
 
 
 def _columns(m):
@@ -524,28 +543,151 @@ def _columns(m):
     return cols
 
 
-def _walk(cols, order, y, width, reach):
-    out, miss, slope = [], 0, 0.0
+def _heading(last, x):
+    """Where a line goes on at x, from its last points: (y, slope)."""
+    n = len(last)
+    if n < 2:
+        return last[-1][1], 0.0
+    q = last[-14:]
+    n = len(q)
+    mx, my = sum(t[0] for t in q) / n, sum(t[1] for t in q) / n
+    v = sum((t[0] - mx) ** 2 for t in q)
+    s = sum((t[0] - mx) * (t[1] - my) for t in q) / v if v else 0.0
+    if n < 6:
+        s *= n / 8.0
+    e = q[-3:]                                         # the direction of many points, the place of the last ones
+    ox, oy = sum(t[0] for t in e) / len(e), sum(t[1] for t in e) / len(e)
+    return max(last[-1][1] - 32, min(last[-1][1] + 32, oy + s * (x - ox))), s      # after a gap nothing is far away
+
+
+def _walk(cols, order, y, width, reach, thick=3.0):
+    """Follow a line column by column: through crossings straight on, over gaps in its own direction. -> [(x, run, gap before it)]"""
+    out, last, clean, wait, miss, gaps, seen = [], [], [], [], 0, 0, 0
+    most = max(24, int(.05 * width))
+    pos = y
+
+    way = -1 if len(order) > 1 and order[1] < order[0] else 1
+
+    def another(ours, lo, hi, at):
+        """Is there a second line beside ours that touches the tall part? Otherwise it is a spike or a step of our own."""
+        for x in at:
+            if 0 <= x < len(cols):
+                for r in cols[x]:
+                    if r[3] >= lo - 2 and r[2] <= hi + 2 and max(r[2] - ours, ours - r[3]) > thick:
+                        return True
+        return False
+
+    def leaving(r, x, pickone):
+        """The direction in which a line leaves the crossing."""
+        q, l = r, []
+        for k in range(1, 40):
+            u = x + way * k
+            if not 0 <= u < len(cols) or not cols[u]:
+                break
+            near = [t for t in cols[u] if abs(t[0] - q[0]) <= 4 + thick]
+            if not near:
+                break
+            n = pickone(near, key=lambda t: t[0])       # the upper line stays the upper one, the lower one the lower
+            q = n
+            l.append((u, n[0]))
+        return slope(l[4:]) if len(l) > 14 else None
+
+    def slope(l):
+        """dy/dx of up to 30 points."""
+        l = l[-30:]
+        mx, my = sum(q[0] for q in l) / len(l), sum(q[1] for q in l) / len(l)
+        return sum((q[0] - mx) * (q[1] - my) for q in l) / sum((q[0] - mx) ** 2 for q in l)
+
+    def flush():
+        """No crossing after all: a steep part of the line itself."""
+        nonlocal pos, miss
+        for x, r, k in wait:
+            out.append((x, r, k))
+            last.append((x, r[0]))
+            pos = r[0]
+        wait.clear()
+        miss = 0
     for x in order:
-        best = min(cols[x], key=lambda r: max(0.0, abs(r[0] - (y + slope * (miss + 1))) - r[1] / 2), default=None)
-        lim = reach + 3 * min(miss, 8) + 1.5 * abs(slope)
-        if best is None or max(0.0, abs(best[0] - y) - best[1] / 2) > lim:
+        runs = cols[x]
+        p, s = _heading(last, x) if len(last) > 3 else (pos, 0.0)
+        far = lambda r, q: max(0.0, abs(r[0] - q) - r[1] / 2)
+        best = min(runs, key=lambda r: (far(r, p), abs(r[0] - p)), default=None)
+        if best is not None:
+            joined = miss == 0 and out and not wait and best[2] <= out[-1][1][3] + 1 and best[3] >= out[-1][1][2] - 1
+            d = far(best, p)
+            broken = seen > 25 and gaps > .12 * seen    # a dashed line: do not jump to a neighbour in a gap
+            lim = 5 + .25 * miss + .6 * min(abs(s), 14) if broken and miss < most else reach + 3 * min(miss, 8) + 1.5 * min(abs(s), 14)
+            if miss and not wait and far(best, pos) > 12 + 1.2 * miss + 1.5 * min(abs(s), 14):
+                joined, d = False, 1e9                   # nothing jumps far across a gap
+            if not joined and d > lim and not wait:
+                best = None
+        if best is None:
+            if wait:
+                flush()
             miss += 1
+            seen += 1
+            gaps += 1
             if miss > max(6, width * .07):
                 break
             continue
-        new = best[0]
-        slope = max(-14, min(14, .5 * slope + .5 * (new - y) / (miss + 1))) if out else 0.0
+        if len(clean) > 14 and abs(x - clean[-1][0]) > 6 and best[1] < 2.5 * thick and max(q[1][1] for q in out[-6:] + wait) < 4 * thick:
+            # two lines ran into each other at a small angle and part again: each keeps its direction
+            c = wait[-1][1][0] if wait else pos
+            two = [r for r in runs if abs(r[0] - c) < 3 * thick + 3]
+            two.sort(key=lambda r: r[0])
+            u = [leaving(two[0], x, min), leaving(two[1], x, max)] if len(two) == 2 else [None]
+            if None not in u and abs(u[0] - u[1]) > .03:
+                t = slope(clean)
+                best = two[0] if abs(u[0] - t) < abs(u[1] - t) else two[1]
+                p = best[0]
+                clean.append((x, p))
+        if len(last) >= 8 and best[1] > 1.7 * thick * math.hypot(1, s) + abs(s) + 1.5 and len(wait) < (most if best[1] > 4 * thick else 3 * most):
+            wait.append((x, best, miss))                # two lines meet here, or this one turns steep: the next columns tell
+            miss = 0
+            seen += 1
+            continue
+        if wait:
+            x0, y0 = last[-1]
+            lo, hi = min(q[1][2] for q in wait), max(q[1][3] for q in wait)
+            f = wait[0][0]
+            if abs(best[0] - p) <= 3 + .5 * thick + .15 * len(wait) + .5 * min(abs(s), 14) and (hi - lo < 4 * thick or another(y0, lo, hi, (f - way, f - 2 * way, f - 3 * way)) or another(best[0], lo, hi, (x, x + way, x + 2 * way))):
+                for q, r, k in wait:
+                    v = y0 + (best[0] - y0) * (q - x0) / (x - x0)
+                    h = min(r[1], max(1, int(round(thick))))
+                    out.append((q, (v, h, int(round(v - (h - 1) / 2)), int(round(v - (h - 1) / 2)) + h), k))
+                    last.append((q, v))
+                wait.clear()
+            else:
+                end = wait[-1][1]
+                flush()
+                touch = [r for r in runs if r[3] >= end[2] - 2 and r[2] <= end[3] + 2]
+                if touch:                                # a step goes on at its other end, a spike comes back
+                    best = max(touch, key=lambda r: abs(r[0] - y0)) if len(touch) == 1 or abs(p - y0) > .3 * (hi - lo) else min(touch, key=lambda r: abs(r[0] - p))
+                else:
+                    best = min(runs, key=lambda r: (far(r, pos), abs(r[0] - pos)))
+                    if far(best, pos) > reach + 14:
+                        miss += 1
+                        continue
         out.append((x, best, miss))
-        y, miss = new, 0
+        last.append((x, best[0]))
+        del last[:-20]
+        if best[1] <= 1.25 * thick * math.hypot(1, s) + abs(s) + .5:
+            clean.append(last[-1])
+            del clean[:-30]
+        pos, miss = best[0], 0
+        seen += 1
+    if wait:
+        flush()
     return out
 
 
 def trace_from(cols, x, y, W):
     """Follow a line from one of its points: [[x, y, doubtful]]."""
     reach = 14
-    right = _walk(cols, range(x, W), y, W, reach)
-    left = _walk(cols, range(x - 1, -1, -1), y, W, reach)
+    high = [q[1] for c in cols[::3] for q in c]
+    line = max(1.0, float(np.percentile(high, 35))) if high else 3.0
+    right = _walk(cols, range(x, W), y, W, reach, line)
+    left = _walk(cols, range(x - 1, -1, -1), y, W, reach, line)
     q = left[::-1] + right
     if not q:
         return [], []
@@ -614,14 +756,98 @@ def curves_of(mask, W):
     return out
 
 
+def _box_all(m, k):
+    """Where a square of k by k pixels fits into the drawn part; the place is its middle."""
+    c = np.pad(m.astype(np.int32), ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+    out = np.zeros_like(m)
+    if min(m.shape) > k:
+        r = k // 2
+        out[r:r + m.shape[0] - k + 1, r:r + m.shape[1] - k + 1] = (c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k]) == k * k
+    return out
+
+
+def _symbols(mask, W):
+    """Symbols with thin strokes through them (error bars): the strokes vanish when the ink is worn off from all sides."""
+    for k in (5, 7, 3):
+        c = [q for q in components(_box_all(mask, k)) if q[4] >= 2]
+        if len(c) < 3:
+            continue
+        w = [(q[2] - q[0] + k - 1, q[3] - q[1] + k - 1) for q in c]
+        size = float(np.median([max(q) for q in w]))
+        good = [q for q, v in zip(c, w) if .6 * size <= max(v) <= 1.5 * size and .55 < v[0] / v[1] < 1.8]
+        if len(good) < 3 or len(good) < .75 * len(c) or not k + 1 < size < .08 * W:
+            continue
+        good.sort(key=lambda q: q[5])
+        good = [q for i, q in enumerate(good) if not any(abs(q[5] - r[5]) < .6 * size and abs(q[6] - r[6]) < .6 * size and (r[4], -j) > (q[4], -i) for j, r in enumerate(good) if j != i)]
+        own = [r for r in components(mask) if r[2] - r[0] <= 3 * size + 4]
+        if sum(any(r[0] <= q[5] < r[2] and r[1] <= q[6] < r[3] for r in own) for q in good) < .8 * len(good):
+            continue                                             # a thick line, not symbols that stand by themselves
+        rest = mask.copy()
+        for q in good:
+            h = int(size / 2) + 2
+            rest[max(0, int(q[6]) - h):int(q[6]) + h + 1, max(0, int(q[5]) - h):int(q[5]) + h + 1] = False
+        if rest.any(0).mean() * mask.shape[1] < .35 * W:         # no line that joins them
+            return [[(q[0] + q[2] - 1) / 2, (q[1] + q[3] - 1) / 2, False] for q in sorted(good, key=lambda q: q[5])]
+    return []
+
+
+def error_bars(a, color, points):
+    """Adds the ends of the vertical error bar to each point: [x, y, doubtful, upper end, lower end]. -> (points, how many have one)"""
+    a = np.asarray(a)[..., :3]
+    m = color_mask(a, tuple(int(color[k:k + 2], 16) for k in (1, 3, 5)))
+    H, W = m.shape
+    out, n = [], 0
+    for p in points:
+        x, y = int(round(p[0])), int(round(p[1]))
+        best = None
+        for c in range(max(0, x - 2), min(W, x + 3)):
+            ends = []
+            for step in (-1, 1):
+                k, miss, last = y, 0, y
+                while 0 <= k < H and miss < 3:
+                    if m[k, c]:
+                        last, miss = k, 0
+                    else:
+                        miss += 1
+                    k += step
+                ends.append(last)
+            if best is None or ends[1] - ends[0] > best[1] - best[0]:
+                best = ends
+        # the size of the symbol itself: how wide it is at its middle
+        w = 0
+        while w < 40 and x + w < W and m[min(H - 1, max(0, y)), x + w]:
+            w += 1
+        up, low = y - best[0], best[1] - y
+        q = [p[0], p[1], p[2]]
+        if max(up, low) > w + 3:
+            q += [float(best[0]) if up > w + 2 else p[1], float(best[1]) if low > w + 2 else p[1]]
+            n += 1
+        out.append(q)
+    return out, n
+
+
 def dots_of(mask, W, H):
     """Centers of separate symbols, when the color is used for points and not for a line."""
+    return _dots(mask, W, H) or _symbols(mask, W)
+
+
+def _dots(mask, W, H):
     c = [q for q in components(mask) if q[4] >= 6]
     if len(c) < 4:
         return []
     size = float(np.median([max(q[2] - q[0], q[3] - q[1]) for q in c]))
     good = [q for q in c if .5 * size <= max(q[2] - q[0], q[3] - q[1]) <= 1.7 * size and .4 < (q[2] - q[0]) / max(1, q[3] - q[1]) < 2.5]
     if len(good) < 4 or size > .09 * W or size < 3 or len(good) < .7 * len(c):
+        return []
+    long = []
+    for q in good[:80]:                                # the dashes of a line are longer than wide, in any direction
+        yy, xx = np.nonzero(mask[q[1]:q[3], q[0]:q[2]])
+        if len(xx) > 3:
+            e = np.linalg.eigvalsh(np.cov(xx, yy) + np.eye(2) / 12)
+            long.append(math.sqrt(e[1] / e[0]))
+    if long and float(np.median(long)) > 1.65:
+        return []
+    if sum(q[4] for q in good) < .45 * int(mask.sum()):  # mostly lines: these are the dots of a dotted one, or a few symbols on it
         return []
     return [[(q[0] + q[2] - 1) / 2, (q[1] + q[3] - 1) / 2, False] for q in sorted(good, key=lambda q: q[5])]
 
@@ -630,15 +856,34 @@ def hexcolor(c):
     return "#%02x%02x%02x" % tuple(int(v) for v in c)
 
 
-def read_graph(a, words=()):
-    """Everything that can be found: dict(box, x, y, xtitle, ytitle, curves=[dict(name, color, kind, points)])."""
+def only(m, areas):
+    """Areas are [(x0, y0, x1, y1, read)]: inside the ones to read (all, if there are none), outside the ones to leave out."""
+    if not areas:
+        return m
+    H, W = m.shape
+    cut = lambda q: (slice(max(0, int(min(q[1], q[3]))), max(0, int(max(q[1], q[3])) + 1)), slice(max(0, int(min(q[0], q[2]))), max(0, int(max(q[0], q[2])) + 1)))
+    k = np.zeros((H, W), bool)
+    if any(q[4] for q in areas):
+        for q in areas:
+            if q[4]:
+                k[cut(q)] = True
+    else:
+        k[:] = True
+    for q in areas:
+        if not q[4]:
+            k[cut(q)] = False
+    return m & k
+
+
+def read_graph(a, words=(), areas=(), grid=True):
+    """Everything that can be found: dict(box, x, y, xtitle, ytitle, curves=[dict(name, color, kind, points)]). grid: lines across the whole plot are not data."""
     a = np.asarray(a)[..., :3]
     H, W = a.shape[:2]
     box = find_box(a) or (int(.12 * W), int(.04 * H), int(.97 * W), int(.86 * H))
     ax, ay, tx, ty = find_axes(a, box, words)
-    area = _plot_mask(a, box, words)
+    area = only(_plot_mask(a, box, words), areas)
     x0, y0, x1, y1 = box
-    w = x1 - x0
+    w = min(x1 - x0, max(20, int(area.any(0).sum()))) if areas else x1 - x0
     curves = []
     for c in find_colors(a, area):
         m = color_mask(a, c) & area
@@ -646,7 +891,7 @@ def read_graph(a, words=()):
         if grey:                                      # ticks and grid lines are not data
             lim = max(8, int(.02 * W))
             m[y1 - lim:, :] &= ~_thin(m[y1 - lim:, :])
-            for rows, axis in ((m, 1), (m, 0)):
+            for rows, axis in ((m, 1), (m, 0)) if grid else ():
                 full = rows.mean(axis) > (.75 * w / W if axis == 1 else .75 * (y1 - y0) / H)
                 if axis == 1:
                     m[full] = False
@@ -724,7 +969,7 @@ def _legend(m, words, box):
 
 
 # ------------------------------------------------------------------ changing curves
-def pick(a, box, x, y, words=()):
+def pick(a, box, x, y, words=(), areas=()):
     """The line of the color under the pointer, as a new curve; None when there is only paper."""
     a = np.asarray(a)[..., :3]
     H, W = a.shape[:2]
@@ -739,8 +984,9 @@ def pick(a, box, x, y, words=()):
     m = color_mask(a, c)
     keep = np.zeros_like(m)
     x0, y0, x1, y1 = box
-    keep[max(0, y0 + 2):max(0, y1 - 1), max(0, x0 + 2):max(0, x1 - 1)] = True
-    m &= keep
+    p0, q0, p1, q1 = inside(a, box)
+    keep[max(0, q0):max(0, q1 + 1), max(0, p0):max(0, p1 + 1)] = True
+    m = only(m & keep, areas)
     dots = dots_of(m, x1 - x0, y1 - y0)
     if dots:
         return dict(name="", color=hexcolor(c), kind="points", points=dots)
@@ -751,6 +997,164 @@ def pick(a, box, x, y, words=()):
     _, xx, yy = min(near)
     pts, _ = trace_from(cols, xx, yy, W)
     return dict(name="", color=hexcolor(c), kind="line", points=pts) if len(pts) > 4 else None
+
+
+def snap(a, x, y, reach, color=None, dots=False):
+    """The middle of the line or symbol next to a click: (x, y); the click itself when there is nothing near."""
+    a = np.asarray(a)[..., :3]
+    H, W = a.shape[:2]
+    r = max(2, int(reach) + 1)
+    X0, Y0 = max(0, int(x) - 3 * r), max(0, int(y) - 3 * r)
+    w = a[Y0:int(y) + 3 * r + 1, X0:int(x) + 3 * r + 1]
+    if not w.size:
+        return x, y
+    c = tuple(int(color[k:k + 2], 16) for k in (1, 3, 5)) if color else None
+    m = color_mask(w, c) if c and c != (0, 0, 0) else w.min(2) < 150
+    if not m.any() and c:
+        m = w.min(2) < 150
+    yy, xx = np.nonzero(m)
+    if not len(xx):
+        return x, y
+    d = (xx + X0 - x) ** 2 + (yy + Y0 - y) ** 2
+    k = int(d.argmin())
+    if d[k] > reach * reach:
+        return x, y
+    px, py = int(xx[k]), int(yy[k])
+    if dots:
+        q = next((q for q in components(m) if q[0] <= px < q[2] and q[1] <= py < q[3] and max(q[2] - q[0], q[3] - q[1]) < 5 * r), None)
+        if q:
+            return (q[0] + q[2] - 1) / 2 + X0, (q[1] + q[3] - 1) / 2 + Y0
+
+    def run(v, i):
+        s = e = i
+        while s > 0 and v[s - 1]:
+            s -= 1
+        while e < len(v) - 1 and v[e + 1]:
+            e += 1
+        return s, e
+    q = min(max(0, int(round(x)) - X0), m.shape[1] - 1)          # stay below or above the click when the line passes there
+    if m[:, q].any():
+        t = np.flatnonzero(m[:, q])
+        t = int(t[np.abs(t + Y0 - y).argmin()])
+        if abs(t + Y0 - y) <= reach:
+            px, py = q, t
+    u, v = run(m[:, px], py), run(m[py], px)
+    if u[1] - u[0] <= v[1] - v[0]:
+        return (float(x) if px == q else float(px + X0)), (u[0] + u[1]) / 2 + Y0
+    return (v[0] + v[1]) / 2 + X0, float(y) if abs(py + Y0 - y) <= 1 else float(py + Y0)
+
+
+def printed_line(a, box, points, words=(), areas=()):
+    """The line in the picture on which these points lie: [(x, y)] for every column, or None (separate symbols, or points beside a line)."""
+    p = [(q[0], q[1]) for q in points]
+    if len(p) < 3:
+        return None
+    best = None
+    for k in sorted({int(f * (len(p) - 1)) for f in (.5, .25, .75, .1, .9)}):
+        x, y = snap(a, p[k][0], p[k][1], 6)
+        c = pick(a, box, x, y, words, areas)
+        if not c or c["kind"] != "line" or len(c["points"]) < 12:
+            continue
+        lx, ly = np.array([q[0] for q in c["points"]]), np.array([q[1] for q in c["points"]])
+        far = []
+        for u, v in p:                                 # a steep line may pass beside a point
+            n = np.abs(lx - u) < 7
+            far.append(float(np.min(np.hypot(lx[n] - u, np.maximum(0, np.abs(ly[n] - v) - 1)))) if n.any() else 99.0)
+        s = sum(f < 6 for f in far) / len(far)
+        if s >= .7 and (best is None or s > best[0]):
+            best = (s, list(zip(lx.tolist(), ly.tolist())))
+            if s > .97:
+                break
+    return best and best[1]
+
+
+# ------------------------------------------------------------------ scans that lie askew
+def tilt(a):
+    """How far the long lines of the picture lean: rise per pixel to the right (0: straight)."""
+    a = np.asarray(a)[..., :3]
+    dark = (a.max(2) < 150)
+    H, W = dark.shape
+    y, x = np.nonzero(dark)
+    if len(x) < 200:
+        return 0.0
+    if len(x) > 200000:
+        q = slice(None, None, len(x) // 200000 + 1)
+        x, y = x[q], y[q]
+
+    def peak(s, u, v, n):
+        c = np.bincount(np.round(v - s * u).astype(int) + 2 * n, minlength=5 * n)
+        return float(c.max())
+    best = (peak(0, x, y, H + W) + peak(0, y, x, H + W), 0.0)
+    straight = best[0]
+    for step, around in ((.004, 27), (.0008, 6)):
+        c = best[1]
+        for k in range(-around, around + 1):
+            s = c + k * step
+            v = peak(s, x, y, H + W) + peak(-s, y, x, H + W)
+            if v > best[0]:
+                best = (v, s)
+    return best[1] if best[0] > 1.08 * straight and abs(best[1]) > .001 else 0.0
+
+
+def _through(src, dst):
+    """The 3 x 3 matrix that takes four points to four others."""
+    A, b = [], []
+    for (x, y), (u, v) in zip(src, dst):
+        A += [[x, y, 1, 0, 0, 0, -u * x, -u * y], [0, 0, 0, x, y, 1, -v * x, -v * y]]
+        b += [u, v]
+    return np.append(np.linalg.solve(np.array(A, float), np.array(b, float)), 1).reshape(3, 3)
+
+
+def warp(a, M, w, h):
+    """The picture seen through M (old place to new place), on white."""
+    a = np.asarray(a)[..., :3]
+    H, W = a.shape[:2]
+    I = np.linalg.inv(M)
+    out = np.full((h, w, 3), 255, np.uint8)
+    X = np.arange(w)
+    for y0 in range(0, h, 256):
+        Y = np.arange(y0, min(h, y0 + 256))[:, None]
+        d = I[2, 0] * X + I[2, 1] * Y + I[2, 2]
+        u, v = (I[0, 0] * X + I[0, 1] * Y + I[0, 2]) / d, (I[1, 0] * X + I[1, 1] * Y + I[1, 2]) / d
+        ok = (u >= 0) & (v >= 0) & (u <= W - 1) & (v <= H - 1)
+        u, v = np.clip(u, 0, W - 1.001), np.clip(v, 0, H - 1.001)
+        i, j = u.astype(int), v.astype(int)
+        f, g = (u - i)[..., None], (v - j)[..., None]
+        q = (a[j, i] * (1 - f) + a[j, i + 1] * f) * (1 - g) + (a[j + 1, i] * (1 - f) + a[j + 1, i + 1] * f) * g
+        out[y0:y0 + len(Y)][ok] = np.round(q[ok]).astype(np.uint8)
+    return out
+
+
+def turned(a, s):
+    """The picture turned so that a line rising by s lies flat, and the matrix."""
+    H, W = np.asarray(a).shape[:2]
+    c, n = math.cos(math.atan(s)), math.sin(math.atan(s))
+    M = np.array([[c, n, W / 2 - c * W / 2 - n * H / 2], [-n, c, H / 2 + n * W / 2 - c * H / 2], [0, 0, 1.0]])
+    return warp(a, M, W, H), M
+
+
+def squared(a, corners):
+    """The picture with four clicked corners of the plot (any order) made into a rectangle, and the matrix."""
+    H, W = np.asarray(a).shape[:2]
+    q = sorted(corners, key=lambda p: p[1])
+    (tl, tr), (bl, br) = sorted(q[:2]), sorted(q[2:])
+    x0, x1, y0, y1 = (tl[0] + bl[0]) / 2, (tr[0] + br[0]) / 2, (tl[1] + tr[1]) / 2, (bl[1] + br[1]) / 2
+    if x1 - x0 < 30 or y1 - y0 < 30:
+        raise ValueError("The four corners are too close together.")
+    try:
+        M = _through((tl, tr, br, bl), ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+    except np.linalg.LinAlgError:
+        raise ValueError("These four points are not the corners of a plot.") from None
+    return warp(a, M, W, H), M
+
+
+def moved_words(words, M):
+    out = []
+    for t, x0, y0, x1, y1 in words:
+        p = [(M @ np.array([x, y, 1.0])) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        x, y = [v[0] / v[2] for v in p], [v[1] / v[2] for v in p]
+        out.append((t, min(x), min(y), max(x), max(y)))
+    return out
 
 
 def draw_over(points, path):
@@ -771,7 +1175,7 @@ def move_point(points, k, x, y, reach):
     dx, dy = x - points[k][0], y - points[k][1]
     out = [list(p) for p in points]
     if reach <= 0:
-        out[k] = [x, y, False]
+        out[k] = [x, y, False] + out[k][3:]
     else:
         c = points[k][0]
         for p in out:
@@ -788,7 +1192,14 @@ def move_point(points, k, x, y, reach):
 def data_of(curve, ax, ay):
     if not (ax.ready and ay.ready):
         return []
-    return [(float(ax.value(x)), float(ay.value(y))) for x, y, _ in curve["points"]]
+    return [(float(ax.value(p[0])), float(ay.value(p[1]))) for p in curve["points"]]
+
+
+def bars_of(curve, ax, ay):
+    """[(lower, upper)] of the error bars in the units of the graph, None for a point without one; empty when no point has one."""
+    if not (ax.ready and ay.ready) or not any(len(p) > 4 for p in curve["points"]):
+        return []
+    return [tuple(sorted((float(ay.value(p[3])), float(ay.value(p[4]))))) if len(p) > 4 else None for p in curve["points"]]
 
 
 def measure(d, kind="line"):

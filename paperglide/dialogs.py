@@ -629,3 +629,37 @@ class CiteDialog(QDialog):
     def _copy(self):
         QGuiApplication.clipboard().setText(self.t.toPlainText())
         self.info.setText("Copied.")
+
+
+class ResetDialog(QDialog):
+    """Says what goes back to standard and what stays."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.setWindowTitle("Reset all settings")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.setSpacing(12)
+        lay.addWidget(QLabel("Reset all settings?", objectName="title"))
+        lay.addWidget(QLabel("PaperGlide will look and work as it did on the first day.", objectName="soft"))
+        row = QHBoxLayout()
+        row.setSpacing(34)
+        for head, items in (("Goes back to standard", ("Colors, pens and text boxes", "Voice, speed and reading rules", "Lists, views and night colors", "Print choices, automatic audio")),
+                            ("Stays", ("Your PDFs and the markup in them", "Google Drive sync and its files", "Heard and read marks, and your places", "Your words, signatures and kept curves", "Saved audio"))):
+            v = QVBoxLayout()
+            v.setSpacing(6)
+            v.addWidget(QLabel(head, objectName="head"))
+            for t in items:
+                v.addWidget(QLabel(("\u2713  " if head == "Stays" else "\u2022  ") + t))
+            v.addStretch()
+            row.addLayout(v)
+        lay.addLayout(row)
+        r = QHBoxLayout()
+        r.addStretch()
+        b = QPushButton("Cancel")
+        b.clicked.connect(self.reject)
+        r.addWidget(b)
+        b = QPushButton("Reset settings", objectName="primary")
+        b.clicked.connect(self.accept)
+        r.addWidget(b)
+        lay.addLayout(r)
